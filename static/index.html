@@ -3,176 +3,174 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Get-Hired — Local-First Job Search & Resume Tool</title>
+  <title>Get-Hired — Local-First Job Filter & Resume Studio</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="logo">GH</div>
-      <div>
-        <h1>Get-Hired</h1>
-        <p class="subtitle">India • Worldwide Remote • Visa Sponsorship • Local-First</p>
-      </div>
-    </div>
-    <div class="topbar-status">
-      <span id="ollama-badge" class="badge badge-muted">Ollama: checking...</span>
-    </div>
-  </header>
-
-  <nav class="tabs">
-    <button class="tab active" data-tab="jobs">Jobs Feed</button>
-    <button class="tab" data-tab="tracker">Tracker</button>
-    <button class="tab" data-tab="gaps">Skill Gaps</button>
-    <button class="tab" data-tab="profile">Profile & Tracks</button>
-  </nav>
-
-  <main class="container">
-    <!-- Stats Strip -->
-    <section class="stats-grid">
-      <div class="stat-card">
-        <span class="stat-label">Total Jobs</span>
-        <strong id="stat-total">0</strong>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Eligible Matches</span>
-        <strong id="stat-eligible" class="accent">0</strong>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Saved</span>
-        <strong id="stat-saved">0</strong>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Applied</span>
-        <strong id="stat-applied" class="good">0</strong>
-      </div>
-      <div class="stat-card">
-        <span class="stat-label">Interviews / OA</span>
-        <strong id="stat-interview" class="warn">0</strong>
-      </div>
-    </section>
-
-    <!-- JOBS TAB -->
-    <section id="tab-jobs" class="tab-panel active">
-      <div class="card">
-        <div class="row-between wrap gap-sm">
-          <div class="row wrap gap-sm" style="flex:1;">
-            <input id="fetch-query" type="text" placeholder="Search keyword (e.g. qa, playwright, python, cyber, data, intern)..." class="input w-md" />
-            <label class="check"><input type="checkbox" id="src-remotive" checked /> Remotive</label>
-            <label class="check"><input type="checkbox" id="src-arbeitnow" checked /> Arbeitnow</label>
-            <label class="check"><input type="checkbox" id="src-remoteok" checked /> RemoteOK</label>
-            <label class="check"><input type="checkbox" id="src-jobicy" checked /> Jobicy</label>
-            <label class="check"><input type="checkbox" id="src-himalayas" checked /> Himalayas</label>
-            <label class="check"><input type="checkbox" id="src-greenhouse" checked /> Greenhouse ATS</label>
-            <label class="check"><input type="checkbox" id="src-lever" checked /> Lever ATS</label>
-            <label class="check"><input type="checkbox" id="src-ashby" checked /> Ashby ATS</label>
-            <label class="check" title="Indeed & Glassdoor India"><input type="checkbox" id="src-jobspy" checked /> Indeed/Glassdoor India (JobSpy)</label>
-            <button id="btn-fetch" class="btn btn-primary">Fetch Live Jobs</button>
-          </div>
-          <button id="btn-open-manual" class="btn btn-secondary">+ Paste Job Manually</button>
-        </div>
-        <div class="row wrap gap-sm mt-sm">
-          <span class="muted small">Direct India & Remote Portals (1-click search, paste JD here):</span>
-          <a id="link-naukri" class="chip chip-match" href="https://www.naukri.com/fresher-jobs" target="_blank" rel="noopener">Naukri ↗</a>
-          <a id="link-linkedin" class="chip chip-match" href="https://www.linkedin.com/jobs/search/?location=India" target="_blank" rel="noopener">LinkedIn India ↗</a>
-          <a id="link-internshala" class="chip chip-match" href="https://internshala.com/jobs/fresher-jobs/" target="_blank" rel="noopener">Internshala ↗</a>
-          <a id="link-wellfound" class="chip chip-match" href="https://wellfound.com/jobs" target="_blank" rel="noopener">Wellfound ↗</a>
-          <a id="link-unstop" class="chip chip-match" href="https://unstop.com/jobs" target="_blank" rel="noopener">Unstop ↗</a>
-          <a id="link-indeed" class="chip chip-match" href="https://in.indeed.com/jobs?q=fresher" target="_blank" rel="noopener">Indeed India ↗</a>
-        </div>
-        <p id="fetch-status" class="muted small mt-sm"></p>
-      </div>
-
-      <div class="card filter-bar">
-        <input id="filter-q" type="text" placeholder="Filter loaded jobs..." class="input" />
-        <select id="filter-eligibility" class="input">
-          <option value="">All Eligibility Tags</option>
-          <option value="india_location">India (Location)</option>
-          <option value="india_remote">India (Remote)</option>
-          <option value="worldwide_remote">Worldwide Remote</option>
-          <option value="visa_sponsorship">Visa Sponsorship</option>
-          <option value="unclear">Location Unclear</option>
-          <option value="language_mismatch">Language Mismatch</option>
-          <option value="clearance_locked">Security Clearance / Citizenship</option>
-          <option value="off_target_role">Off-Target Role</option>
-          <option value="region_locked">Region-Locked</option>
-        </select>
-        <select id="filter-seniority" class="input">
-          <option value="">All Seniority</option>
-          <option value="fresher">Fresher / Intern</option>
-          <option value="junior">Junior (≤2 yrs)</option>
-          <option value="mid">Mid</option>
-          <option value="senior">Senior</option>
-          <option value="unclear">Unclear</option>
-        </select>
-        <select id="filter-track" class="input">
-          <option value="">All Role Tracks</option>
-        </select>
-        <label class="check"><input type="checkbox" id="filter-eligible-only" checked /> Eligible Only</label>
-      </div>
-
-      <div id="jobs-list" class="jobs-list"></div>
-    </section>
-
-    <!-- TRACKER TAB -->
-    <section id="tab-tracker" class="tab-panel">
-      <div class="card row-between wrap gap-sm">
+  <div class="app-shell">
+    <!-- Sidebar Navigation (desktop) / Top Bar (mobile) -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">GH</div>
         <div>
-          <h2>Application Tracker</h2>
-          <p class="muted small">Track every saved, applied, OA, interview, and offer in one place.</p>
-        </div>
-        <select id="tracker-status-filter" class="input">
-          <option value="">All Tracked (excl. new/skipped)</option>
-          <option value="saved">Saved</option>
-          <option value="applied">Applied</option>
-          <option value="oa">OA / Assessment</option>
-          <option value="interview">Interview</option>
-          <option value="offer">Offer</option>
-          <option value="rejected">Rejected</option>
-        </select>
-      </div>
-      <div id="tracker-list" class="jobs-list"></div>
-    </section>
-
-    <!-- SKILL GAPS TAB -->
-    <section id="tab-gaps" class="tab-panel">
-      <div class="card row-between wrap gap-sm">
-        <div>
-          <h2>Skill-Gap Learning Roadmap</h2>
-          <p class="muted small">Aggregated from real JDs you matched — focus on what unlocks the most eligible jobs.</p>
-        </div>
-        <div class="row gap-sm">
-          <select id="gaps-track" class="input">
-            <option value="">All Tracks</option>
-          </select>
-          <button id="btn-refresh-gaps" class="btn btn-secondary">Refresh</button>
+          <h1>Get-Hired</h1>
+          <p class="subtitle">Local-First • India & Remote</p>
         </div>
       </div>
-      <div id="gaps-list" class="card"></div>
-    </section>
 
-    <!-- PROFILE TAB -->
-    <section id="tab-profile" class="tab-panel">
-      <div class="card">
-        <div class="row-between wrap gap-sm mb-sm">
-          <div>
-            <h2>Master Profile & Multi-Track Roles</h2>
-            <p class="muted small">Stored locally in <code>data/profile.yaml</code>. Saving automatically re-scores all jobs.</p>
+      <nav class="nav">
+        <button class="tab active" data-tab="jobs">Jobs <span id="nav-elig-count" class="nav-pill">0</span></button>
+        <button class="tab" data-tab="tracker">Tracker <span id="nav-tracked-count" class="nav-pill">0</span></button>
+        <button class="tab" data-tab="gaps">Skill Gaps</button>
+        <button class="tab" data-tab="profile">Profile</button>
+      </nav>
+
+      <div class="sidebar-stats">
+        <div class="mini-stat"><span>Total</span><strong id="stat-total">0</strong></div>
+        <div class="mini-stat"><span>Apply</span><strong id="stat-eligible" class="good">0</strong></div>
+        <div class="mini-stat"><span>Saved</span><strong id="stat-saved">0</strong></div>
+        <div class="mini-stat"><span>Applied</span><strong id="stat-applied" class="accent">0</strong></div>
+        <div class="mini-stat"><span>OA / Int</span><strong id="stat-interview" class="warn">0</strong></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span id="ollama-badge" class="badge badge-muted">Ollama: checking...</span>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <!-- JOBS TAB (Master-Detail) -->
+      <section id="tab-jobs" class="tab-panel active">
+        <header class="toolbar">
+          <input id="filter-q" type="text" placeholder="Search loaded jobs (title, company, city)..." class="input flex-1" />
+          <div class="row gap-xs">
+            <button id="btn-toggle-fetch" class="btn btn-primary">Fetch New ▾</button>
+            <button id="btn-open-manual" class="btn btn-secondary">+ Paste JD</button>
           </div>
+        </header>
+
+        <!-- Collapsible Fetch Panel (hidden by default so jobs are always above the fold!) -->
+        <div id="fetch-drawer" class="drawer hidden">
           <div class="row wrap gap-sm">
+            <input id="fetch-query" type="text" placeholder="Keyword (e.g. qa intern, cyber security, python fresher)..." class="input flex-1" />
+            <button id="btn-fetch" class="btn btn-primary">Run Parallel Fetch</button>
+          </div>
+          <div class="row wrap gap-sm mt-xs">
+            <label class="check small"><input type="checkbox" id="src-remotive" checked /> Remotive</label>
+            <label class="check small"><input type="checkbox" id="src-arbeitnow" checked /> Arbeitnow</label>
+            <label class="check small"><input type="checkbox" id="src-remoteok" checked /> RemoteOK</label>
+            <label class="check small"><input type="checkbox" id="src-jobicy" checked /> Jobicy</label>
+            <label class="check small"><input type="checkbox" id="src-himalayas" checked /> Himalayas</label>
+            <label class="check small"><input type="checkbox" id="src-greenhouse" checked /> Greenhouse ATS</label>
+            <label class="check small"><input type="checkbox" id="src-lever" checked /> Lever ATS</label>
+            <label class="check small"><input type="checkbox" id="src-ashby" checked /> Ashby ATS</label>
+            <label class="check small" title="Indeed & Glassdoor India"><input type="checkbox" id="src-jobspy" checked /> Indeed/Glassdoor India</label>
+          </div>
+          <div class="row wrap gap-xs mt-xs">
+            <span class="muted small">Direct portals:</span>
+            <a id="link-naukri" class="chip chip-link" href="https://www.naukri.com/fresher-jobs" target="_blank" rel="noopener">Naukri ↗</a>
+            <a id="link-linkedin" class="chip chip-link" href="https://www.linkedin.com/jobs/search/?location=India" target="_blank" rel="noopener">LinkedIn ↗</a>
+            <a id="link-internshala" class="chip chip-link" href="https://internshala.com/jobs/fresher-jobs/" target="_blank" rel="noopener">Internshala ↗</a>
+            <a id="link-wellfound" class="chip chip-link" href="https://wellfound.com/jobs" target="_blank" rel="noopener">Wellfound ↗</a>
+            <a id="link-unstop" class="chip chip-link" href="https://unstop.com/jobs" target="_blank" rel="noopener">Unstop ↗</a>
+            <a id="link-indeed" class="chip chip-link" href="https://in.indeed.com/jobs?q=fresher" target="_blank" rel="noopener">Indeed ↗</a>
+          </div>
+          <p id="fetch-status" class="muted small mt-xs"></p>
+        </div>
+
+        <!-- Compact Filter Strip -->
+        <div class="filter-strip">
+          <div class="verdict-pills">
+            <button class="pill active" data-verdict="apply">Apply</button>
+            <button class="pill" data-verdict="check">Check</button>
+            <button class="pill" data-verdict="blocked">Blocked</button>
+            <button class="pill" data-verdict="all">All</button>
+          </div>
+          <select id="filter-track" class="input input-sm"><option value="">All Tracks</option></select>
+          <select id="filter-seniority" class="input input-sm">
+            <option value="">All Levels</option>
+            <option value="fresher">Fresher / Intern</option>
+            <option value="junior">Junior</option>
+            <option value="mid">Mid</option>
+            <option value="senior">Senior</option>
+          </select>
+          <select id="filter-eligibility" class="input input-sm">
+            <option value="">All Locations</option>
+            <option value="india_location">India (Location)</option>
+            <option value="india_remote">India (Remote)</option>
+            <option value="worldwide_remote">Worldwide Remote</option>
+            <option value="visa_sponsorship">Visa Sponsorship</option>
+            <option value="unclear">Location Unclear</option>
+            <option value="language_mismatch">Language Mismatch</option>
+            <option value="clearance_locked">Clearance / Citizenship</option>
+            <option value="off_target_role">Off-Target Role</option>
+            <option value="region_locked">Region-Locked</option>
+          </select>
+        </div>
+
+        <!-- Master-Detail Split -->
+        <div id="split-view" class="split-view">
+          <div id="jobs-list" class="job-list"></div>
+          <aside id="job-detail" class="job-detail">
+            <div class="empty">Select a job on the left to inspect its verdict evidence, skill breakdown, fresher metadata, and full JD.</div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TRACKER TAB -->
+      <section id="tab-tracker" class="tab-panel">
+        <div class="toolbar">
+          <h2>Application Tracker</h2>
+          <select id="tracker-status-filter" class="input input-sm">
+            <option value="">All Tracked</option>
+            <option value="saved">Saved</option>
+            <option value="applied">Applied</option>
+            <option value="oa">OA / Assessment</option>
+            <option value="interview">Interview</option>
+            <option value="offer">Offer</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </div>
+        <div id="tracker-list" class="panel-list"></div>
+      </section>
+
+      <!-- SKILL GAPS TAB -->
+      <section id="tab-gaps" class="tab-panel">
+        <div class="toolbar">
+          <div>
+            <h2>Skill-Gap Roadmap</h2>
+            <p class="muted small">Most common missing skills across eligible jobs.</p>
+          </div>
+          <div class="row gap-xs">
+            <select id="gaps-track" class="input input-sm"><option value="">All Tracks</option></select>
+            <button id="btn-refresh-gaps" class="btn btn-secondary">Refresh</button>
+          </div>
+        </div>
+        <div id="gaps-list" class="card"></div>
+      </section>
+
+      <!-- PROFILE TAB -->
+      <section id="tab-profile" class="tab-panel">
+        <div class="toolbar wrap">
+          <div>
+            <h2>Master Profile & Preferences</h2>
+            <p class="muted small">Stored locally in <code>data/profile.yaml</code>. Saving re-scores all jobs.</p>
+          </div>
+          <div class="row wrap gap-xs">
             <label class="btn btn-secondary" style="cursor:pointer;">
               Upload PDF Resume
               <input id="profile-pdf-upload" type="file" accept=".pdf" style="display:none;" />
             </label>
-            <button id="btn-toggle-json" class="btn btn-secondary">Switch to Raw JSON</button>
-            <button id="btn-save-profile" class="btn btn-primary">Save & Re-score Jobs</button>
+            <button id="btn-toggle-json" class="btn btn-secondary">Raw JSON</button>
+            <button id="btn-save-profile" class="btn btn-primary">Save & Re-score</button>
           </div>
         </div>
 
         <div id="profile-form-view">
-          <div class="card" style="background:#0f172a; margin-bottom:10px;">
+          <div class="card">
             <strong class="small">Identity & Contact</strong>
-            <div class="form-grid mt-xs" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
+            <div class="grid-3 mt-xs">
               <input id="pf-name" class="input" placeholder="Full Name" />
               <input id="pf-email" class="input" placeholder="Email" />
               <input id="pf-phone" class="input" placeholder="Phone" />
@@ -180,153 +178,136 @@
               <input id="pf-linkedin" class="input" placeholder="LinkedIn URL" />
               <input id="pf-github" class="input" placeholder="GitHub URL" />
             </div>
-            <textarea id="pf-summary" class="input mt-xs" style="width:100%;" rows="2" placeholder="Base professional summary..."></textarea>
+            <textarea id="pf-summary" class="input mt-xs w-full" rows="2" placeholder="Base professional summary..."></textarea>
           </div>
 
-          <div class="card" style="background:#0f172a; margin-bottom:10px;">
+          <div class="card">
             <strong class="small">Eligibility Preferences</strong>
-            <div class="form-grid mt-xs" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px;">
+            <div class="grid-4 mt-xs">
               <select id="pf-exp-level" class="input">
                 <option value="fresher">Fresher / Intern</option>
                 <option value="junior">Junior</option>
                 <option value="mid">Mid-level</option>
                 <option value="senior">Senior</option>
               </select>
-              <input id="pf-max-yrs" class="input" type="number" min="0" max="15" placeholder="Max years required" />
-              <input id="pf-country" class="input" placeholder="Home country (e.g. India)" />
-              <input id="pf-langs" class="input" placeholder="Spoken languages (comma-separated)" />
+              <input id="pf-max-yrs" class="input" type="number" min="0" max="15" placeholder="Max years" />
+              <input id="pf-country" class="input" placeholder="Home country" />
+              <input id="pf-langs" class="input" placeholder="Languages (comma-sep)" />
             </div>
-            <input id="pf-cities" class="input mt-xs" style="width:100%;" placeholder="Preferred cities (comma-separated, e.g. Hyderabad, Bengaluru, Pune)" />
+            <input id="pf-cities" class="input mt-xs w-full" placeholder="Preferred cities (comma-separated)" />
             <div class="row wrap gap-sm mt-xs">
-              <label class="check small"><input type="checkbox" id="pf-india-remote" /> Include India Remote</label>
-              <label class="check small"><input type="checkbox" id="pf-world-remote" /> Include Worldwide Remote</label>
-              <label class="check small"><input type="checkbox" id="pf-visa" /> Include Visa Sponsorship</label>
+              <label class="check small"><input type="checkbox" id="pf-india-remote" /> India Remote</label>
+              <label class="check small"><input type="checkbox" id="pf-world-remote" /> Worldwide Remote</label>
+              <label class="check small"><input type="checkbox" id="pf-visa" /> Visa Sponsorship</label>
             </div>
           </div>
 
-          <div class="card" style="background:#0f172a; margin-bottom:0;">
-            <strong class="small">Skills by Category (comma-separated per group)</strong>
+          <div class="card">
+            <strong class="small">Skills by Category (comma-separated)</strong>
             <div id="pf-skills-grid" class="form-grid mt-xs"></div>
           </div>
         </div>
 
         <textarea id="profile-json" class="code-editor hidden" spellcheck="false"></textarea>
-        <p id="profile-status" class="muted small mt-sm"></p>
-      </div>
-    </section>
-  </main>
+        <p id="profile-status" class="muted small mt-xs"></p>
+      </section>
+    </main>
+  </div>
 
   <!-- Manual Job Modal -->
   <div id="manual-modal" class="modal hidden">
     <div class="modal-card">
       <div class="row-between">
-        <h3>Add Job Manually</h3>
+        <h3>Paste Job Manually</h3>
         <button class="btn-icon" onclick="closeManualModal()">✕</button>
       </div>
       <div class="form-grid mt-sm">
-        <input id="m-title" class="input" placeholder="Job Title (e.g. Junior Python Developer)" />
+        <input id="m-title" class="input" placeholder="Job Title (e.g. QA Automation Intern)" />
         <input id="m-company" class="input" placeholder="Company Name" />
-        <input id="m-location" class="input" placeholder="Location (e.g. Bengaluru / Remote Worldwide)" value="Remote" />
+        <input id="m-location" class="input" placeholder="Location (e.g. Hyderabad / Remote)" value="Remote" />
         <input id="m-url" class="input" placeholder="Application URL" />
         <div class="row gap-sm">
-          <label class="check"><input type="checkbox" id="m-remote" checked /> Remote</label>
-          <label class="check"><input type="checkbox" id="m-visa" /> Visa Sponsorship</label>
+          <label class="check small"><input type="checkbox" id="m-remote" checked /> Remote</label>
+          <label class="check small"><input type="checkbox" id="m-visa" /> Visa Sponsorship</label>
         </div>
         <textarea id="m-desc" class="input" rows="7" placeholder="Paste full job description here..."></textarea>
       </div>
-      <div class="row-end gap-sm mt-sm">
+      <div class="row-end gap-xs mt-sm">
         <button class="btn btn-secondary" onclick="closeManualModal()">Cancel</button>
         <button id="btn-submit-manual" class="btn btn-primary">Add & Score</button>
       </div>
     </div>
   </div>
 
-  <!-- Tailor Modal -->
+  <!-- Interactive Resume Studio Modal -->
   <div id="tailor-modal" class="modal hidden">
     <div class="modal-card modal-lg">
       <div class="row-between">
         <div>
-          <h3 id="tailor-title">Tailor Application Pack</h3>
+          <h3 id="tailor-title">Resume Studio</h3>
           <p id="tailor-subtitle" class="muted small"></p>
         </div>
         <button class="btn-icon" onclick="closeTailorModal()">✕</button>
       </div>
-      <div class="row wrap gap-sm mt-sm">
-        <select id="tailor-track" class="input"></select>
-        <select id="studio-template" class="input" title="PDF resume template">
+
+      <div class="row wrap gap-xs mt-sm">
+        <select id="tailor-track" class="input input-sm"></select>
+        <select id="studio-template" class="input input-sm">
           <option value="executive">Executive Navy (Centered)</option>
-          <option value="minimal">Classic Minimal (Left-Aligned ATS)</option>
+          <option value="minimal">Classic Minimal (Left-Aligned)</option>
         </select>
-        <label class="check"><input type="checkbox" id="tailor-ollama" checked /> Local Ollama (qwen2.5:3b)</label>
-        <button id="btn-refresh-draft" class="btn btn-secondary">Draft Summary & Picks</button>
+        <label class="check small"><input type="checkbox" id="tailor-ollama" checked /> Local Ollama</label>
+        <button id="btn-refresh-draft" class="btn btn-secondary">Draft Summary</button>
       </div>
 
-      <div id="studio-fit-breakdown" class="card mt-sm" style="background:#0f172a; margin-bottom:0;"></div>
+      <div id="studio-fit-breakdown" class="subcard mt-sm"></div>
 
-      <!-- Editable Resume Studio -->
-      <div class="card mt-sm" style="background:#0f172a; margin-bottom:0;">
-        <strong class="small">1. Resume Headline & Summary (Edit Before Exporting PDF)</strong>
-        <input id="studio-headline" class="input mt-xs" style="width:100%;" placeholder="Target headline (e.g. Support Engineer)" />
-        <textarea id="studio-summary" class="input mt-xs" style="width:100%;" rows="3" placeholder="2-sentence role-specific summary..."></textarea>
+      <div class="subcard mt-xs">
+        <strong class="small">Headline & Summary</strong>
+        <input id="studio-headline" class="input mt-xs w-full" placeholder="Target headline" />
+        <textarea id="studio-summary" class="input mt-xs w-full" rows="3" placeholder="2-sentence tailored summary..."></textarea>
         <span id="studio-summary-badge" class="muted small"></span>
       </div>
 
-      <div class="card mt-sm" style="background:#0f172a; margin-bottom:0;">
-        <strong class="small">2. Pick Relevant Experience, Projects & Certifications</strong>
+      <div class="subcard mt-xs">
+        <strong class="small">Experience, Projects & Certifications</strong>
         <div class="mt-xs"><span class="muted small">Experience:</span><div id="studio-exp-list" class="skills-row mt-xs"></div></div>
         <div class="mt-xs"><span class="muted small">Projects:</span><div id="studio-proj-list" class="skills-row mt-xs"></div></div>
         <div class="mt-xs"><span class="muted small">Certifications:</span><div id="studio-cert-list" class="skills-row mt-xs"></div></div>
       </div>
 
-      <div class="card mt-sm" style="background:#0f172a; margin-bottom:0;">
-        <strong class="small">3. Skills Section (Categorized ATS Format)</strong>
+      <div class="subcard mt-xs">
+        <strong class="small">Skills (ATS Categories)</strong>
         <div id="studio-skill-lines" class="form-grid mt-xs"></div>
       </div>
 
-      <div class="card mt-sm" style="background:#0f172a; margin-bottom:0;">
-        <div class="row-between wrap gap-sm">
-          <strong class="small">4. Confirm Missing JD Skills You Know (Optional)</strong>
-          <label class="check small"><input type="checkbox" id="tailor-persist-skills" /> Save checked skills to Master Profile</label>
+      <div class="subcard mt-xs">
+        <div class="row-between wrap gap-xs">
+          <strong class="small">Confirm Missing JD Skills You Know</strong>
+          <label class="check small"><input type="checkbox" id="tailor-persist-skills" /> Save to profile</label>
         </div>
         <div id="tailor-missing-skills" class="skills-row mt-xs"></div>
-        <input id="tailor-custom-skills" class="input mt-xs" style="width:100%;" placeholder="Extra skills not listed (comma-separated, e.g. Ticketing Systems, ERP Support)" />
+        <input id="tailor-custom-skills" class="input mt-xs w-full" placeholder="Extra skills (comma-separated)" />
       </div>
 
-      <div class="row-end gap-sm mt-sm">
-        <button id="btn-generate-pack" class="btn btn-primary">Export Tailored 1-Page PDF + Cover Note</button>
+      <div class="row-end gap-xs mt-sm">
+        <button class="btn btn-secondary" onclick="closeTailorModal()">Close</button>
+        <button id="btn-generate-pack" class="btn btn-primary">Export 1-Page PDF + Note</button>
       </div>
-      <div id="tailor-result" class="mt-md hidden">
-        <div class="row-between wrap gap-sm mb-sm">
+
+      <div id="tailor-result" class="subcard mt-sm hidden">
+        <div class="row-between wrap gap-xs">
           <span id="tailor-engine-badge" class="badge badge-info"></span>
-          <div class="row wrap gap-sm">
-            <button id="btn-prefill-apply" class="btn btn-secondary" title="Opens visible Chromium, pre-fills contact info & uploads PDF. Never auto-submits.">Pre-Fill Application (Manual Submit)</button>
-            <a id="tailor-pdf-link" class="btn btn-primary" href="#" target="_blank">Download Tailored PDF</a>
+          <div class="row wrap gap-xs">
+            <button id="btn-prefill-apply" class="btn btn-secondary">Pre-Fill (Manual Submit)</button>
+            <a id="tailor-pdf-link" class="btn btn-primary" href="#" target="_blank">Download PDF</a>
           </div>
         </div>
-        <p id="prefill-status" class="muted small mb-sm"></p>
-        <label class="stat-label">Cover Note / Outreach Message</label>
-        <textarea id="tailor-cover-note" class="input mt-xs" rows="9"></textarea>
+        <p id="prefill-status" class="muted small mt-xs"></p>
+        <textarea id="tailor-cover-note" class="input mt-xs w-full" rows="7"></textarea>
         <div class="row-end mt-xs">
-          <button id="btn-copy-cover" class="btn btn-secondary">Copy Cover Note</button>
+          <button id="btn-copy-cover" class="btn btn-secondary">Copy Note</button>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Full JD Preview Modal -->
-  <div id="jd-modal" class="modal hidden">
-    <div class="modal-card modal-lg">
-      <div class="row-between">
-        <div>
-          <h3 id="jd-title">Job Description</h3>
-          <p id="jd-subtitle" class="muted small"></p>
-        </div>
-        <button class="btn-icon" onclick="closeJdModal()">✕</button>
-      </div>
-      <div id="jd-skills" class="skills-row mt-sm"></div>
-      <div id="jd-body" class="code-editor mt-sm" style="min-height:300px; white-space:pre-wrap; overflow-y:auto;"></div>
-      <div class="row-end gap-sm mt-sm">
-        <button class="btn btn-secondary" onclick="closeJdModal()">Close</button>
       </div>
     </div>
   </div>
