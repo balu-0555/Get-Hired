@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from app.config import STATIC_DIR, ensure_dirs
 from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
 from app.eligibility import ELIGIBILITY_LABELS, evaluate_eligibility
+from app.fresher_meta import extract_fresher_meta
 from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
 from app.prefill import launch_prefill_assist
@@ -186,16 +187,18 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
         "jobspy": fetch_jobspy,
     }
 
-    for src in req.sources:
-        fn = fetchers.get(src)
-        if not fn:
-            continue
-        try:
-            items = await fn(query=req.query, limit=req.limit_per_source)
-            raw_jobs.extend(items)
-            source_results[src] = {"fetched": len(items), "error": None}
-        except Exception as exc:
-            source_results[src] = {"fetched": 0, "error": str(exc)}
+    active_sources = [(src, fetchers[src]) for src in req.sources if src in fetchers]
+    results = await asyncio.gather(
+        *(fn(query=req.query, limit=req.limit_per_source) for _src, fn in active_sources),
+        return_exceptions=True,
+    )
+
+    for (src, _fn), res in zip(active_sources, results):
+        if isinstance(res, Exception):
+            source_results[src] = {"fetched": 0, "error": str(res)}
+        else:
+            raw_jobs.extend(res)
+            source_results[src] = {"fetched": len(res), "error": None}
 
     summary = _enrich_and_save_jobs(raw_jobs, profile)
     return {"summary": summary, "sources": source_results}
@@ -273,7 +276,16 @@ def api_list_jobs(
             [*params, limit],
         ).fetchall()
 
-    return {"jobs": [row_to_job(r) for r in rows]}
+    profile = load_profile()
+    prefs = profile.get("preferences") or {}
+    enriched_jobs: list[dict[str, Any]] = []
+    for r in rows:
+        jd = row_to_job(r)
+        jd["fresher_meta"] = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
+        jd["evidence"] = evaluate_eligibility(jd, prefs).get("evidence", [])
+        enriched_jobs.append(jd)
+
+    return {"jobs": enriched_jobs}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -300,6 +312,8 @@ def api_get_job(job_id: int) -> dict[str, Any]:
         "job": job_dict,
         "tailored_outputs": [dict(t) for t in tailored],
         "requirements": req_breakdown,
+        "fresher_meta": extract_fresher_meta(job_dict.get("title", ""), job_dict.get("description", "")),
+        "evidence": evaluate_eligibility(job_dict, profile.get("preferences") or {}).get("evidence", []),
     }
 
 

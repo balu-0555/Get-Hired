@@ -270,6 +270,27 @@ function renderJobCard(job) {
   const matchedChips = matchedArr.map((s) => `<span class="chip chip-match">✓ ${esc(s)}</span>`).join("");
   const missingChips = missingArr.map((s) => `<span class="chip chip-miss">+ ${esc(s)}</span>`).join("");
 
+  const fm = job.fresher_meta || {};
+  const metaBadges = [];
+  if (fm.passout_years && fm.passout_years.length) metaBadges.push(`<span class="badge badge-info">Batch: ${esc(fm.passout_years.join("/"))}</span>`);
+  if (fm.cgpa_cutoff) metaBadges.push(`<span class="badge badge-muted">${esc(fm.cgpa_cutoff)}</span>`);
+  if (fm.backlogs) metaBadges.push(`<span class="badge badge-muted">${esc(fm.backlogs)}</span>`);
+  if (fm.compensation) metaBadges.push(`<span class="badge badge-good">${esc(fm.compensation)}</span>`);
+  if (fm.service_bond) metaBadges.push(`<span class="badge badge-warn" title="${esc(fm.service_bond)}">Bond Mentioned</span>`);
+  if (fm.scam_flags && fm.scam_flags.length) {
+    const names = fm.scam_flags.map((f) => f.flag).join(", ");
+    metaBadges.push(`<span class="badge badge-bad" title="${esc(names)}">⚠ Scam Warning: ${esc(names)}</span>`);
+  }
+
+  const evidenceLines = (job.evidence || [])
+    .slice(0, 2)
+    .map((ev) => {
+      const icon = ev.status === "reject" ? "✕" : "✓";
+      const clr = ev.status === "reject" ? "#fca5a5" : "#86efac";
+      return `<div class="small" style="color:${clr};">${icon} <strong>${esc(ev.rule)}:</strong> ${esc(ev.sentence)}</div>`;
+    })
+    .join("");
+
   const yearsTxt = job.years_required !== null && job.years_required !== undefined ? `${job.years_required}+ yrs` : "";
   return `
     <article class="job-card ${job.is_eligible ? "" : "ineligible"}">
@@ -287,9 +308,10 @@ function renderJobCard(job) {
         <span class="badge badge-muted">${esc(job.seniority_tag)} ${yearsTxt ? `(${yearsTxt})` : ""}</span>
         <span class="badge badge-info">${matchedArr.length}/${totalSkills} skills detected</span>
         ${job.salary ? `<span class="badge badge-good">${esc(job.salary)}</span>` : ""}
+        ${metaBadges.join("")}
       </div>
 
-      ${job.eligibility_reason ? `<p class="muted small mt-xs">${esc(job.eligibility_reason)}</p>` : ""}
+      ${evidenceLines ? `<div class="mt-xs">${evidenceLines}</div>` : (job.eligibility_reason ? `<p class="muted small mt-xs">${esc(job.eligibility_reason)}</p>` : "")}
 
       <div class="skills-row">
         ${matchedChips || ""}

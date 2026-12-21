@@ -362,94 +362,138 @@ def classify_location_eligibility(
     return TAG_UNCLEAR, "Location / remote eligibility unclear"
 
 
+def find_evidence_sentence(text: str, pattern: str) -> str:
+    """Return the shortest JD sentence/line matching a regex pattern (for transparent verdicts)."""
+    if not text:
+        return ""
+    for chunk in re.split(r"[\n\r.!?;]+", text):
+        c = re.sub(r"\s+", " ", chunk).strip()
+        if c and re.search(pattern, c, re.IGNORECASE):
+            return c[:160]
+    return ""
+
+
 def evaluate_eligibility(
     job: dict[str, Any],
     preferences: dict[str, Any],
 ) -> dict[str, Any]:
+    title_str = str(job.get("title", ""))
+    desc_str = str(job.get("description", ""))
+    combined_str = f"{title_str}\n{desc_str}"
+    combined_low = combined_str.lower()
+    evidence: list[dict[str, str]] = []
+
     elig_tag, elig_reason = classify_location_eligibility(
         location=job.get("location", ""),
-        title=job.get("title", ""),
-        description=job.get("description", ""),
+        title=title_str,
+        description=desc_str,
         remote_flag=bool(job.get("remote_flag")),
         visa_flag=bool(job.get("visa_flag")),
         preferences=preferences,
     )
     seniority_tag, years_required = classify_seniority(
-        title=job.get("title", ""),
-        description=job.get("description", ""),
+        title=title_str,
+        description=desc_str,
     )
 
     exp_level = str(preferences.get("experience_level", "fresher")).lower()
     max_years = int(preferences.get("max_years_required", 2))
 
-    # Location acceptance check
-    loc_ok = True
-    reasons = [elig_reason]
-    if elig_tag == TAG_REGION_LOCKED:
-        loc_ok = False
-    elif elig_tag == TAG_INDIA_REMOTE and not preferences.get("include_india_remote", True):
-        loc_ok = False
-        reasons.append("India remote disabled in preferences")
-    elif elig_tag == TAG_WORLDWIDE_REMOTE and not preferences.get("include_worldwide_remote", True):
-        loc_ok = False
-        reasons.append("Worldwide remote disabled in preferences")
-    elif elig_tag == TAG_VISA_SPONSORSHIP and not preferences.get("include_visa_sponsorship", True):
-        loc_ok = False
-        reasons.append("Visa sponsorship tier disabled in preferences")
-
-    # Seniority check
-    sen_ok = True
-    if exp_level in ("fresher", "intern", "entry"):
-        if seniority_tag == "senior":
-            sen_ok = False
-            reasons.append("Senior/lead role flagged")
-        elif years_required is not None and years_required > max_years:
-            sen_ok = False
-            reasons.append(f"Requires {years_required}+ yrs (above max {max_years})")
-    elif exp_level == "junior" and years_required is not None and years_required > max_years + 2:
-        sen_ok = False
-        reasons.append(f"Requires {years_required}+ yrs")
-
     # Off-target non-tech role gate (keeps feed clean for CS/IT/QA/Cyber/Data roles)
-    title_low = (job.get("title") or "").lower()
+    title_low = title_str.lower()
     for pat in OFF_TARGET_TITLE_PATTERNS:
         if re.search(pat, title_low):
+            evidence.append({"rule": "role", "status": "reject", "sentence": f"Title matched off-target role: '{title_str}'"})
             return {
                 "eligibility_tag": TAG_OFF_TARGET,
                 "eligibility_reason": "Non-technical / off-target role title",
                 "seniority_tag": seniority_tag,
                 "years_required": years_required,
                 "is_eligible": False,
+                "evidence": evidence,
             }
 
     # Hard dealbreaker: security clearance / citizenship / export control
-    combined_low = f"{job.get('title', '')}\n{job.get('description', '')}".lower()
     for pat in CLEARANCE_DEALBREAKER_PATTERNS:
         m = re.search(pat, combined_low)
         if m:
+            sent = find_evidence_sentence(combined_str, pat) or m.group(0)
+            evidence.append({"rule": "clearance", "status": "reject", "sentence": sent})
             return {
                 "eligibility_tag": TAG_CLEARANCE_LOCKED,
                 "eligibility_reason": f"Dealbreaker: mentions '{m.group(0)}' (usually requires local citizenship)",
                 "seniority_tag": seniority_tag,
                 "years_required": years_required,
                 "is_eligible": False,
+                "evidence": evidence,
             }
 
     # Language eligibility check (skip non-English postings or required unsupported languages)
     spoken = preferences.get("spoken_languages") or ["English", "Telugu", "Hindi"]
     lang_issue = detect_language_issue(
-        title=job.get("title", ""),
-        description=job.get("description", ""),
+        title=title_str,
+        description=desc_str,
         spoken_languages=spoken,
     )
     if lang_issue:
+        evidence.append({"rule": "language", "status": "reject", "sentence": lang_issue})
         return {
             "eligibility_tag": TAG_LANGUAGE_MISMATCH,
             "eligibility_reason": lang_issue,
             "seniority_tag": seniority_tag,
             "years_required": years_required,
             "is_eligible": False,
+            "evidence": evidence,
         }
+
+    # Location acceptance check + evidence
+    loc_ok = True
+    reasons = [elig_reason]
+    if elig_tag == TAG_REGION_LOCKED:
+        loc_ok = False
+        neg_sent = ""
+        for pat in NEGATED_VISA_PATTERNS:
+            neg_sent = find_evidence_sentence(combined_str, pat)
+            if neg_sent:
+                break
+        evidence.append({"rule": "location", "status": "reject", "sentence": neg_sent or elig_reason})
+    elif elig_tag == TAG_INDIA_REMOTE and not preferences.get("include_india_remote", True):
+        loc_ok = False
+        reasons.append("India remote disabled in preferences")
+        evidence.append({"rule": "location", "status": "reject", "sentence": "India remote disabled in preferences"})
+    elif elig_tag == TAG_WORLDWIDE_REMOTE and not preferences.get("include_worldwide_remote", True):
+        loc_ok = False
+        reasons.append("Worldwide remote disabled in preferences")
+        evidence.append({"rule": "location", "status": "reject", "sentence": "Worldwide remote disabled in preferences"})
+    elif elig_tag == TAG_VISA_SPONSORSHIP and not preferences.get("include_visa_sponsorship", True):
+        loc_ok = False
+        reasons.append("Visa sponsorship tier disabled in preferences")
+        evidence.append({"rule": "location", "status": "reject", "sentence": "Visa sponsorship disabled in preferences"})
+    else:
+        evidence.append({"rule": "location", "status": "pass", "sentence": elig_reason})
+
+    # Seniority check + evidence
+    sen_ok = True
+    if exp_level in ("fresher", "intern", "entry"):
+        if seniority_tag == "senior":
+            sen_ok = False
+            reasons.append("Senior/lead role flagged")
+            evidence.append({"rule": "seniority", "status": "reject", "sentence": f"Senior title: '{title_str}'"})
+        elif years_required is not None and years_required > max_years:
+            sen_ok = False
+            reasons.append(f"Requires {years_required}+ yrs (above max {max_years})")
+            yrs_sent = ""
+            for pat in YEARS_PATTERNS:
+                yrs_sent = find_evidence_sentence(combined_str, pat.pattern)
+                if yrs_sent:
+                    break
+            evidence.append({"rule": "seniority", "status": "reject", "sentence": yrs_sent or f"Requires {years_required}+ yrs"})
+        elif seniority_tag == "fresher":
+            evidence.append({"rule": "seniority", "status": "pass", "sentence": "Fresher / entry-level / intern eligible"})
+    elif exp_level == "junior" and years_required is not None and years_required > max_years + 2:
+        sen_ok = False
+        reasons.append(f"Requires {years_required}+ yrs")
+        evidence.append({"rule": "seniority", "status": "reject", "sentence": f"Requires {years_required}+ yrs"})
 
     return {
         "eligibility_tag": elig_tag,
@@ -457,4 +501,5 @@ def evaluate_eligibility(
         "seniority_tag": seniority_tag,
         "years_required": years_required,
         "is_eligible": loc_ok and sen_ok,
+        "evidence": evidence,
     }

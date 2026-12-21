@@ -362,6 +362,43 @@ def test_pdf_generation_and_import_and_split(tmp_path: Path, monkeypatch):
     assert "Kubernetes" in reqs["nice_to_have"]
 
 
+def test_fresher_meta_scam_flags_and_evidence():
+    from app.fresher_meta import extract_fresher_meta
+
+    jd = (
+        "Hiring 2025 and 2026 batch CSE/IT/AI & DS graduates. "
+        "Minimum CGPA 7.5 with no active backlogs. "
+        "Stipend: ₹15,000 per month. 2 years service bond applies. "
+        "Note: Registration fee of Rs 500 required."
+    )
+    meta = extract_fresher_meta("Software Intern", jd)
+    assert "2025" in meta["passout_years"]
+    assert "2026" in meta["passout_years"]
+    assert meta["cgpa_cutoff"] == "CGPA ≥ 7.5"
+    assert "CSE" in meta["branches"]
+    assert meta["backlogs"] == "No active backlogs"
+    assert "15,000" in meta["compensation"]
+    assert meta["service_bond"]
+    assert any(f["flag"] == "Registration fee" for f in meta["scam_flags"])
+
+    # Negated fee should NOT trigger scam flag
+    clean_meta = extract_fresher_meta("QA Intern", "Zero registration fee. No bond.")
+    assert clean_meta["scam_flags"] == []
+    assert clean_meta["service_bond"] == ""
+
+    # Eligibility evidence must include exact sentence behind reject verdict
+    ev = evaluate_eligibility(
+        {
+            "title": "Python Developer",
+            "location": "Hyderabad, India",
+            "description": "Experience: 3-5 years required in production APIs.",
+        },
+        _prefs(),
+    )
+    assert ev["is_eligible"] is False
+    assert any("Experience: 3-5 years" in item["sentence"] for item in ev["evidence"])
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest
