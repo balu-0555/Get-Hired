@@ -194,19 +194,36 @@ def test_matcher_and_skill_gaps():
     assert gaps[0]["count"] == 2
 
 
-def test_pdf_generation(tmp_path: Path, monkeypatch):
+def test_pdf_generation_and_import_and_split(tmp_path: Path, monkeypatch):
+    from app.matcher import split_jd_requirements
+    from app.resume_import import extract_resume_facts_from_pdf
+
     monkeypatch.setattr("app.resume_pdf.EXPORTS_DIR", tmp_path)
     profile = load_profile()
     job = {
         "id": 99,
         "title": "Python Backend Intern",
         "company": "Acme Corp",
-        "best_track_id": "backend",
+        "best_track_id": "qa",
         "matched_skills": ["Python", "FastAPI", "SQL"],
     }
-    pdf_path = generate_tailored_pdf(job, profile, track_id="backend")
+    pdf_path = generate_tailored_pdf(job, profile, track_id="qa", overrides={"template": "minimal"})
     assert pdf_path.exists()
-    assert pdf_path.read_bytes().startswith(b"%PDF")
+    pdf_bytes = pdf_path.read_bytes()
+    assert pdf_bytes.startswith(b"%PDF")
+
+    extracted = extract_resume_facts_from_pdf(pdf_bytes)
+    assert extracted["page_count"] == 1
+    assert "Python" in extracted["skills"]
+
+    reqs = split_jd_requirements(
+        "Required Skills: Python, SQL, PostgreSQL.\n"
+        "Nice-to-have: Docker, Kubernetes, AWS is a plus."
+    )
+    assert "Python" in reqs["must_have"]
+    assert "SQL" in reqs["must_have"]
+    assert "Docker" in reqs["nice_to_have"]
+    assert "Kubernetes" in reqs["nice_to_have"]
 
 
 def test_api_end_to_end(tmp_path: Path, monkeypatch):

@@ -64,7 +64,9 @@
             <label class="check"><input type="checkbox" id="src-jobicy" checked /> Jobicy</label>
             <label class="check"><input type="checkbox" id="src-himalayas" checked /> Himalayas</label>
             <label class="check"><input type="checkbox" id="src-greenhouse" checked /> Greenhouse ATS</label>
-            <label class="check" title="LinkedIn, Indeed & Glassdoor India"><input type="checkbox" id="src-jobspy" checked /> LinkedIn/Indeed (JobSpy)</label>
+            <label class="check"><input type="checkbox" id="src-lever" checked /> Lever ATS</label>
+            <label class="check"><input type="checkbox" id="src-ashby" checked /> Ashby ATS</label>
+            <label class="check" title="Indeed & Glassdoor India"><input type="checkbox" id="src-jobspy" checked /> Indeed/Glassdoor India (JobSpy)</label>
             <button id="btn-fetch" class="btn btn-primary">Fetch Live Jobs</button>
           </div>
           <button id="btn-open-manual" class="btn btn-secondary">+ Paste Job Manually</button>
@@ -155,11 +157,60 @@
         <div class="row-between wrap gap-sm mb-sm">
           <div>
             <h2>Master Profile & Multi-Track Roles</h2>
-            <p class="muted small">Stored locally in <code>data/profile.yaml</code>. Saving automatically re-scores all jobs. Resumes strictly use ONLY verified facts here.</p>
+            <p class="muted small">Stored locally in <code>data/profile.yaml</code>. Saving automatically re-scores all jobs.</p>
           </div>
-          <button id="btn-save-profile" class="btn btn-primary">Save & Re-score Jobs</button>
+          <div class="row wrap gap-sm">
+            <label class="btn btn-secondary" style="cursor:pointer;">
+              Upload PDF Resume
+              <input id="profile-pdf-upload" type="file" accept=".pdf" style="display:none;" />
+            </label>
+            <button id="btn-toggle-json" class="btn btn-secondary">Switch to Raw JSON</button>
+            <button id="btn-save-profile" class="btn btn-primary">Save & Re-score Jobs</button>
+          </div>
         </div>
-        <textarea id="profile-json" class="code-editor" spellcheck="false"></textarea>
+
+        <div id="profile-form-view">
+          <div class="card" style="background:#0f172a; margin-bottom:10px;">
+            <strong class="small">Identity & Contact</strong>
+            <div class="form-grid mt-xs" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
+              <input id="pf-name" class="input" placeholder="Full Name" />
+              <input id="pf-email" class="input" placeholder="Email" />
+              <input id="pf-phone" class="input" placeholder="Phone" />
+              <input id="pf-location" class="input" placeholder="City, Country" />
+              <input id="pf-linkedin" class="input" placeholder="LinkedIn URL" />
+              <input id="pf-github" class="input" placeholder="GitHub URL" />
+            </div>
+            <textarea id="pf-summary" class="input mt-xs" style="width:100%;" rows="2" placeholder="Base professional summary..."></textarea>
+          </div>
+
+          <div class="card" style="background:#0f172a; margin-bottom:10px;">
+            <strong class="small">Eligibility Preferences</strong>
+            <div class="form-grid mt-xs" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px;">
+              <select id="pf-exp-level" class="input">
+                <option value="fresher">Fresher / Intern</option>
+                <option value="junior">Junior</option>
+                <option value="mid">Mid-level</option>
+                <option value="senior">Senior</option>
+              </select>
+              <input id="pf-max-yrs" class="input" type="number" min="0" max="15" placeholder="Max years required" />
+              <input id="pf-country" class="input" placeholder="Home country (e.g. India)" />
+              <input id="pf-langs" class="input" placeholder="Spoken languages (comma-separated)" />
+            </div>
+            <input id="pf-cities" class="input mt-xs" style="width:100%;" placeholder="Preferred cities (comma-separated, e.g. Hyderabad, Bengaluru, Pune)" />
+            <div class="row wrap gap-sm mt-xs">
+              <label class="check small"><input type="checkbox" id="pf-india-remote" /> Include India Remote</label>
+              <label class="check small"><input type="checkbox" id="pf-world-remote" /> Include Worldwide Remote</label>
+              <label class="check small"><input type="checkbox" id="pf-visa" /> Include Visa Sponsorship</label>
+            </div>
+          </div>
+
+          <div class="card" style="background:#0f172a; margin-bottom:0;">
+            <strong class="small">Skills by Category (comma-separated per group)</strong>
+            <div id="pf-skills-grid" class="form-grid mt-xs"></div>
+          </div>
+        </div>
+
+        <textarea id="profile-json" class="code-editor hidden" spellcheck="false"></textarea>
         <p id="profile-status" class="muted small mt-sm"></p>
       </div>
     </section>
@@ -202,9 +253,15 @@
       </div>
       <div class="row wrap gap-sm mt-sm">
         <select id="tailor-track" class="input"></select>
-        <label class="check"><input type="checkbox" id="tailor-ollama" checked /> Use local Ollama (qwen2.5:3b)</label>
+        <select id="studio-template" class="input" title="PDF resume template">
+          <option value="executive">Executive Navy (Centered)</option>
+          <option value="minimal">Classic Minimal (Left-Aligned ATS)</option>
+        </select>
+        <label class="check"><input type="checkbox" id="tailor-ollama" checked /> Local Ollama (qwen2.5:3b)</label>
         <button id="btn-refresh-draft" class="btn btn-secondary">Draft Summary & Picks</button>
       </div>
+
+      <div id="studio-fit-breakdown" class="card mt-sm" style="background:#0f172a; margin-bottom:0;"></div>
 
       <!-- Editable Resume Studio -->
       <div class="card mt-sm" style="background:#0f172a; margin-bottom:0;">

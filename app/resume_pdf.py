@@ -300,22 +300,30 @@ def generate_tailored_pdf(
         title=f"{identity.get('full_name', 'Resume')} - {headline}",
     )
 
+    template_name = str(ov.get("template") or "executive").lower()
+    if template_name == "minimal":
+        accent_color = colors.HexColor("#111827")
+        header_align = 0  # left-aligned classic ATS
+    else:
+        accent_color = ACCENT
+        header_align = 1  # centered executive navy
+
     styles = getSampleStyleSheet()
     name_style = ParagraphStyle(
         "Name", parent=styles["Heading1"], fontSize=18.5, leading=21.5, spaceAfter=1.5,
-        textColor=DARK, fontName="Helvetica-Bold", alignment=1,
+        textColor=DARK, fontName="Helvetica-Bold", alignment=header_align,
     )
     headline_style = ParagraphStyle(
         "Headline", parent=styles["Normal"], fontSize=9.5, leading=11.5, spaceAfter=2,
-        textColor=ACCENT, fontName="Helvetica-Bold", alignment=1,
+        textColor=accent_color, fontName="Helvetica-Bold", alignment=header_align,
     )
     meta_style = ParagraphStyle(
         "Meta", parent=styles["Normal"], fontSize=8.0, leading=10.5, spaceAfter=4,
-        textColor=MUTED, alignment=1,
+        textColor=MUTED, alignment=header_align,
     )
     section_style = ParagraphStyle(
         "Section", parent=styles["Heading2"], fontSize=9.1, leading=11.0, spaceBefore=8.5,
-        spaceAfter=1.5, textColor=ACCENT, fontName="Helvetica-Bold",
+        spaceAfter=1.5, textColor=accent_color, fontName="Helvetica-Bold",
     )
     body_style = ParagraphStyle(
         "Body", parent=styles["Normal"], fontSize=8.4, leading=11.2, spaceAfter=2,
@@ -364,7 +372,7 @@ def generate_tailored_pdf(
 
     def add_section(title: str) -> None:
         story.append(Paragraph(escape(title.upper()), section_style))
-        story.append(HRFlowable(width="100%", thickness=0.9, color=ACCENT, spaceAfter=3.5))
+        story.append(HRFlowable(width="100%", thickness=0.9, color=accent_color, spaceAfter=3.5))
 
     # Summary
     if summary_text:

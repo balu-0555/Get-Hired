@@ -209,6 +209,53 @@ def extract_skills_from_text(text: str) -> list[str]:
     return found
 
 
+_NICE_HEADER_RE = re.compile(
+    r"(?:nice[\s-]to[\s-]have|preferred(?:\s+qualifications|\s+skills)?|bonus(?:\s+skills|\s+points)?|good\s+to\s+have|added\s+advantage|plus\s*[:\-]|optional|desirable)",
+    re.IGNORECASE,
+)
+_REQ_HEADER_RE = re.compile(
+    r"(?:required(?:\s+skills|\s+qualifications)?|must[\s-]have|requirements|qualifications(?:\s+and\s+skills)?|what\s+you(?:'ll|\s+will)?\s+bring|minimum\s+qualifications|who\s+you\s+are|skills\s+required)",
+    re.IGNORECASE,
+)
+
+
+def split_jd_requirements(text: str) -> dict[str, list[str]]:
+    """Split a JD into Required/Must-Have vs Nice-to-Have/Bonus skill lists."""
+    raw = str(text or "")
+    if not raw.strip():
+        return {"must_have": [], "nice_to_have": []}
+
+    # Check sentence/chunk-level cues (handles both plain text and flattened JDs!)
+    chunks = re.split(r"(?:\n+|\.\s+|\*\s+|•\s+)", raw)
+    must_text: list[str] = []
+    nice_text: list[str] = []
+    mode = "must"
+
+    for chunk in chunks:
+        c = chunk.strip()
+        if not c:
+            continue
+        if _NICE_HEADER_RE.search(c):
+            mode = "nice"
+            nice_text.append(c)
+            continue
+        if _REQ_HEADER_RE.search(c):
+            mode = "must"
+            must_text.append(c)
+            continue
+        if re.search(r"\b(?:is\s+a\s+plus|will\s+be\s+an?\s+(?:added\s+)?advantage|bonus|nice\s+to\s+have|good\s+to\s+have|preferred|optional)\b", c, re.IGNORECASE):
+            nice_text.append(c)
+        elif mode == "nice":
+            nice_text.append(c)
+        else:
+            must_text.append(c)
+
+    nice_skills = extract_skills_from_text(" ".join(nice_text))
+    nice_low = {s.lower() for s in nice_skills}
+    must_skills = [s for s in extract_skills_from_text(" ".join(must_text)) if s.lower() not in nice_low]
+    return {"must_have": must_skills, "nice_to_have": nice_skills}
+
+
 def match_job_to_profile(job: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
     title = job.get("title", "")
     description = job.get("description", "")

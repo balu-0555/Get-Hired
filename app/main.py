@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -12,12 +12,13 @@ from pydantic import BaseModel, Field
 from app.config import STATIC_DIR, ensure_dirs
 from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
 from app.eligibility import ELIGIBILITY_LABELS, evaluate_eligibility
-from app.matcher import compute_skill_gaps, match_job_to_profile
+from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
 from app.profile import flatten_skills, load_profile, save_profile
+from app.resume_import import extract_resume_facts_from_pdf
 from app.resume_pdf import build_tailoring_draft, generate_tailored_pdf
 from app.sources.arbeitnow import fetch_arbeitnow
-from app.sources.ats import fetch_greenhouse
+from app.sources.ats import fetch_ashby, fetch_greenhouse, fetch_lever
 from app.sources.base import normalize_posting
 from app.sources.himalayas import fetch_himalayas
 from app.sources.jobicy import fetch_jobicy
@@ -42,7 +43,7 @@ app = FastAPI(title="Get-Hired", version="0.1.0", lifespan=lifespan)
 class FetchRequest(BaseModel):
     query: str = ""
     sources: list[str] = Field(
-        default_factory=lambda: ["remotive", "arbeitnow", "remoteok", "jobicy", "himalayas", "greenhouse"]
+        default_factory=lambda: ["remotive", "arbeitnow", "remoteok", "jobicy", "himalayas", "greenhouse", "lever", "ashby"]
     )
     limit_per_source: int = Field(default=25, ge=5, le=80)
 
@@ -154,6 +155,17 @@ def api_save_profile(payload: dict[str, Any]) -> dict[str, Any]:
     return {"profile": saved, "flat_skills": flatten_skills(saved), "rescored_jobs": rescored}
 
 
+@app.post("/api/profile/import-pdf")
+async def api_import_pdf(file: UploadFile = File(...)) -> dict[str, Any]:
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Please upload a PDF file")
+    content = await file.read()
+    if len(content) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="PDF file exceeds 10 MB limit")
+    extracted = extract_resume_facts_from_pdf(content)
+    return {"extracted": extracted}
+
+
 @app.post("/api/jobs/fetch")
 async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
     profile = load_profile()
@@ -167,6 +179,8 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
         "jobicy": fetch_jobicy,
         "himalayas": fetch_himalayas,
         "greenhouse": fetch_greenhouse,
+        "lever": fetch_lever,
+        "ashby": fetch_ashby,
         "jobspy": fetch_jobspy,
     }
 
@@ -270,7 +284,21 @@ def api_get_job(job_id: int) -> dict[str, Any]:
             "SELECT * FROM tailored_outputs WHERE job_id = ? ORDER BY id DESC",
             (job_id,),
         ).fetchall()
-    return {"job": row_to_job(row), "tailored_outputs": [dict(t) for t in tailored]}
+    job_dict = row_to_job(row)
+    profile = load_profile()
+    user_skills_low = {s.lower() for s in flatten_skills(profile)}
+    split_reqs = split_jd_requirements(job_dict.get("description", ""))
+    req_breakdown = {
+        "must_have_matched": [s for s in split_reqs["must_have"] if s.lower() in user_skills_low],
+        "must_have_missing": [s for s in split_reqs["must_have"] if s.lower() not in user_skills_low],
+        "nice_matched": [s for s in split_reqs["nice_to_have"] if s.lower() in user_skills_low],
+        "nice_missing": [s for s in split_reqs["nice_to_have"] if s.lower() not in user_skills_low],
+    }
+    return {
+        "job": job_dict,
+        "tailored_outputs": [dict(t) for t in tailored],
+        "requirements": req_breakdown,
+    }
 
 
 @app.patch("/api/jobs/{job_id}")

@@ -1,6 +1,7 @@
 let state = {
   profile: null,
   activeTailorJob: null,
+  profileJsonMode: false,
 };
 
 const ELIG_BADGE_MAP = {
@@ -96,19 +97,157 @@ function populateTrackSelects() {
   });
 }
 
+function populateProfileForm(p) {
+  const id = p.identity || {};
+  const pref = p.preferences || {};
+  document.getElementById("pf-name").value = id.full_name || "";
+  document.getElementById("pf-email").value = id.email || "";
+  document.getElementById("pf-phone").value = id.phone || "";
+  document.getElementById("pf-location").value = id.location || "";
+  document.getElementById("pf-linkedin").value = id.linkedin || "";
+  document.getElementById("pf-github").value = id.github || "";
+  document.getElementById("pf-summary").value = id.summary || "";
+
+  document.getElementById("pf-exp-level").value = pref.experience_level || "fresher";
+  document.getElementById("pf-max-yrs").value = pref.max_years_required ?? 1;
+  document.getElementById("pf-country").value = pref.home_country || "India";
+  document.getElementById("pf-langs").value = (pref.spoken_languages || ["English"]).join(", ");
+  document.getElementById("pf-cities").value = (pref.preferred_cities || []).join(", ");
+  document.getElementById("pf-india-remote").checked = pref.include_india_remote !== false;
+  document.getElementById("pf-world-remote").checked = pref.include_worldwide_remote !== false;
+  document.getElementById("pf-visa").checked = pref.include_visa_sponsorship !== false;
+
+  const grid = document.getElementById("pf-skills-grid");
+  const skills = p.skills || {};
+  grid.innerHTML = Object.entries(skills)
+    .map(
+      ([k, arr]) => `
+        <div class="row wrap gap-sm" style="width:100%;">
+          <label class="muted small" style="width:190px; font-weight:600;">${esc(k.replace(/_/g, " "))}</label>
+          <input class="input pf-skill-input" data-group="${esc(k)}" style="flex:1; min-width:220px;" value="${esc((arr || []).join(", "))}" />
+        </div>`
+    )
+    .join("");
+}
+
+function readProfileFromForm() {
+  const base = JSON.parse(JSON.stringify(state.profile || {}));
+  base.identity = {
+    ...(base.identity || {}),
+    full_name: document.getElementById("pf-name").value.trim(),
+    email: document.getElementById("pf-email").value.trim(),
+    phone: document.getElementById("pf-phone").value.trim(),
+    location: document.getElementById("pf-location").value.trim(),
+    linkedin: document.getElementById("pf-linkedin").value.trim(),
+    github: document.getElementById("pf-github").value.trim(),
+    summary: document.getElementById("pf-summary").value.trim(),
+  };
+  const splitList = (id) => document.getElementById(id).value.split(",").map((s) => s.trim()).filter(Boolean);
+  base.preferences = {
+    ...(base.preferences || {}),
+    experience_level: document.getElementById("pf-exp-level").value,
+    max_years_required: parseInt(document.getElementById("pf-max-yrs").value || "1", 10),
+    home_country: document.getElementById("pf-country").value.trim() || "India",
+    spoken_languages: splitList("pf-langs"),
+    preferred_cities: splitList("pf-cities"),
+    include_india_remote: document.getElementById("pf-india-remote").checked,
+    include_worldwide_remote: document.getElementById("pf-world-remote").checked,
+    include_visa_sponsorship: document.getElementById("pf-visa").checked,
+  };
+  const skills = { ...(base.skills || {}) };
+  document.querySelectorAll(".pf-skill-input").forEach((el) => {
+    const grp = el.dataset.group;
+    skills[grp] = el.value.split(",").map((s) => s.trim()).filter(Boolean);
+  });
+  base.skills = skills;
+  return base;
+}
+
+function toggleProfileMode() {
+  state.profileJsonMode = !state.profileJsonMode;
+  const formView = document.getElementById("profile-form-view");
+  const jsonEl = document.getElementById("profile-json");
+  const btn = document.getElementById("btn-toggle-json");
+  if (state.profileJsonMode) {
+    jsonEl.value = JSON.stringify(readProfileFromForm(), null, 2);
+    formView.classList.add("hidden");
+    jsonEl.classList.remove("hidden");
+    btn.textContent = "Switch to Form Editor";
+  } else {
+    try {
+      const parsed = JSON.parse(jsonEl.value);
+      state.profile = parsed;
+      populateProfileForm(parsed);
+    } catch {}
+    jsonEl.classList.add("hidden");
+    formView.classList.remove("hidden");
+    btn.textContent = "Switch to Raw JSON";
+  }
+}
+
+async function uploadProfilePdf(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const status = document.getElementById("profile-status");
+  status.textContent = "Extracting contact info & skills from PDF...";
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const res = await fetch("/api/profile/import-pdf", { method: "POST", body: fd });
+    if (!res.ok) throw new Error(await res.text());
+    const { extracted } = await res.json();
+    const p = readProfileFromForm();
+    if (extracted.full_name && (!p.identity.full_name || p.identity.full_name === "Your Name")) {
+      p.identity.full_name = extracted.full_name;
+    }
+    if (extracted.email) p.identity.email = extracted.email;
+    if (extracted.phone) p.identity.phone = extracted.phone;
+    if (extracted.github) p.identity.github = extracted.github;
+    if (extracted.linkedin) p.identity.linkedin = extracted.linkedin;
+
+    // Merge newly detected skills into confirmed_extra without duplicates
+    const existing = new Set(
+      Object.values(p.skills || {}).flat().map((s) => String(s).toLowerCase())
+    );
+    const added = [];
+    p.skills = p.skills || {};
+    p.skills.confirmed_extra = p.skills.confirmed_extra || [];
+    (extracted.skills || []).forEach((s) => {
+      if (!existing.has(s.toLowerCase())) {
+        p.skills.confirmed_extra.push(s);
+        existing.add(s.toLowerCase());
+        added.push(s);
+      }
+    });
+    state.profile = p;
+    populateProfileForm(p);
+    document.getElementById("profile-json").value = JSON.stringify(p, null, 2);
+    status.textContent = `Imported PDF (${extracted.page_count} page(s)). Detected ${extracted.skills.length} skills (${added.length} new added). Review and click Save & Re-score Jobs.`;
+  } catch (err) {
+    status.textContent = `PDF import failed: ${err.message}`;
+  } finally {
+    e.target.value = "";
+  }
+}
+
 async function loadProfile() {
   const data = await api("/api/profile");
   state.profile = data.profile;
   document.getElementById("profile-json").value = JSON.stringify(data.profile, null, 2);
+  populateProfileForm(data.profile);
   populateTrackSelects();
 }
 
 async function saveProfile() {
   const status = document.getElementById("profile-status");
   try {
-    const parsed = JSON.parse(document.getElementById("profile-json").value);
+    const parsed = state.profileJsonMode
+      ? JSON.parse(document.getElementById("profile-json").value)
+      : readProfileFromForm();
     const data = await api("/api/profile", { method: "PUT", body: JSON.stringify(parsed) });
     state.profile = data.profile;
+    document.getElementById("profile-json").value = JSON.stringify(data.profile, null, 2);
+    populateProfileForm(data.profile);
     populateTrackSelects();
     status.textContent = `Saved! Re-scored ${data.rescored_jobs} jobs against ${data.flat_skills.length} verified skills.`;
     await loadStats();
@@ -240,6 +379,8 @@ async function fetchLiveJobs() {
   if (document.getElementById("src-jobicy").checked) sources.push("jobicy");
   if (document.getElementById("src-himalayas").checked) sources.push("himalayas");
   if (document.getElementById("src-greenhouse").checked) sources.push("greenhouse");
+  if (document.getElementById("src-lever").checked) sources.push("lever");
+  if (document.getElementById("src-ashby").checked) sources.push("ashby");
   if (document.getElementById("src-jobspy").checked) sources.push("jobspy");
   const query = document.getElementById("fetch-query").value.trim();
 
@@ -277,14 +418,24 @@ async function deleteJob(jobId) {
 function openManualModal() { document.getElementById("manual-modal").classList.remove("hidden"); }
 function closeManualModal() { document.getElementById("manual-modal").classList.add("hidden"); }
 
+function renderRequirementsBreakdown(reqs) {
+  if (!reqs) return "";
+  const chip = (arr, cls, prefix) =>
+    (arr || []).map((s) => `<span class="chip ${cls}">${prefix} ${esc(s)}</span>`).join("");
+  const mustHtml = chip(reqs.must_have_matched, "chip-match", "✓") + chip(reqs.must_have_missing, "chip-miss", "!");
+  const niceHtml = chip(reqs.nice_matched, "chip-match", "✓") + chip(reqs.nice_missing, "badge-muted", "+");
+  return `
+    <div class="small"><strong>Must-Have / Required:</strong> <div class="skills-row mt-xs">${mustHtml || `<span class="muted">None specifically separated</span>`}</div></div>
+    <div class="small mt-xs"><strong>Nice-to-Have / Bonus:</strong> <div class="skills-row mt-xs">${niceHtml || `<span class="muted">None listed as optional</span>`}</div></div>
+  `;
+}
+
 async function openJdModal(jobId) {
   const data = await api(`/api/jobs/${jobId}`);
   const job = data.job;
   document.getElementById("jd-title").textContent = job.title;
   document.getElementById("jd-subtitle").textContent = `${job.company} • ${job.location || "Remote"} • ${job.source}`;
-  const matched = (job.matched_skills || []).map((s) => `<span class="chip chip-match">✓ ${esc(s)}</span>`).join("");
-  const missing = (job.missing_skills || []).map((s) => `<span class="chip chip-miss">+ ${esc(s)}</span>`).join("");
-  document.getElementById("jd-skills").innerHTML = matched + missing;
+  document.getElementById("jd-skills").innerHTML = renderRequirementsBreakdown(data.requirements);
   document.getElementById("jd-body").textContent = job.description || "(No description stored)";
   document.getElementById("jd-modal").classList.remove("hidden");
 }
@@ -406,6 +557,7 @@ async function openTailorModal(jobId) {
     missingWrap.innerHTML = `<span class="muted small">No missing catalog skills detected for this JD!</span>`;
   }
   document.getElementById("tailor-custom-skills").value = "";
+  document.getElementById("studio-fit-breakdown").innerHTML = renderRequirementsBreakdown(data.requirements);
   document.getElementById("tailor-result").classList.add("hidden");
   document.getElementById("tailor-modal").classList.remove("hidden");
   await loadTailorDraft();
@@ -434,6 +586,7 @@ async function generatePack() {
     });
 
     const overrides = {
+      template: document.getElementById("studio-template").value,
       headline: document.getElementById("studio-headline").value.trim(),
       summary: document.getElementById("studio-summary").value.trim(),
       skill_lines: skillLines,
@@ -481,6 +634,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-open-manual").addEventListener("click", openManualModal);
   document.getElementById("btn-submit-manual").addEventListener("click", submitManualJob);
   document.getElementById("btn-save-profile").addEventListener("click", saveProfile);
+  document.getElementById("btn-toggle-json").addEventListener("click", toggleProfileMode);
+  document.getElementById("profile-pdf-upload").addEventListener("change", uploadProfilePdf);
   document.getElementById("btn-refresh-gaps").addEventListener("click", loadSkillGaps);
   document.getElementById("gaps-track").addEventListener("change", loadSkillGaps);
   document.getElementById("tracker-status-filter").addEventListener("change", loadTracker);
