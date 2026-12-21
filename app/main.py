@@ -49,6 +49,14 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def _no_stale_static_cache(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 class PreferencesPayload(BaseModel):
     experience_level: str = "fresher"
     max_years_required: int = Field(default=1, ge=0, le=15)
