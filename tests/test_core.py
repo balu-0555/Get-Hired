@@ -226,6 +226,17 @@ def test_pdf_generation_and_import_and_split(tmp_path: Path, monkeypatch):
     assert "Kubernetes" in reqs["nice_to_have"]
 
 
+def test_prefill_helpers():
+    import asyncio
+    import pytest
+    from app.prefill import _split_name, launch_prefill_assist
+
+    assert _split_name("Balaji Annapureddy") == ("Balaji", "Annapureddy")
+    assert _split_name("Single") == ("Single", "")
+    with pytest.raises(ValueError):
+        asyncio.run(launch_prefill_assist("not-a-url", {}))
+
+
 def test_api_end_to_end(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "test.db"
     exports_dir = tmp_path / "exports"

@@ -628,6 +628,18 @@ async function generatePack() {
   }
 }
 
+async function triggerPrefill() {
+  if (!state.activeTailorJob) return;
+  const status = document.getElementById("prefill-status");
+  status.textContent = "Launching visible Chromium pre-fill window...";
+  try {
+    const res = await api(`/api/jobs/${state.activeTailorJob.id}/prefill`, { method: "POST" });
+    status.textContent = res.message || "Browser opened — review & submit manually.";
+  } catch (e) {
+    status.textContent = e.message;
+  }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   initTabs();
   document.getElementById("btn-fetch").addEventListener("click", fetchLiveJobs);
@@ -640,6 +652,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("gaps-track").addEventListener("change", loadSkillGaps);
   document.getElementById("tracker-status-filter").addEventListener("change", loadTracker);
   document.getElementById("btn-generate-pack").addEventListener("click", generatePack);
+  document.getElementById("btn-prefill-apply").addEventListener("click", triggerPrefill);
   document.getElementById("btn-refresh-draft").addEventListener("click", loadTailorDraft);
   document.getElementById("tailor-track").addEventListener("change", loadTailorDraft);
   document.getElementById("btn-copy-cover").addEventListener("click", () => {

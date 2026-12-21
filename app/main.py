@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
 from app.eligibility import ELIGIBILITY_LABELS, evaluate_eligibility
 from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
+from app.prefill import launch_prefill_assist
 from app.profile import flatten_skills, load_profile, save_profile
 from app.resume_import import extract_resume_facts_from_pdf
 from app.resume_pdf import build_tailoring_draft, generate_tailored_pdf
@@ -453,6 +455,45 @@ async def api_tailor_job(job_id: int, req: TailorRequest) -> dict[str, Any]:
         "used_ollama": used_ollama,
         "extra_skills_added": cleaned_extra,
         "saved_to_profile": saved_to_profile,
+    }
+
+
+@app.post("/api/jobs/{job_id}/prefill")
+async def api_prefill_job(job_id: int) -> dict[str, Any]:
+    """Launch a visible Chromium browser pre-filling standard fields & uploading the latest tailored PDF.
+    Never auto-submits; user reviews, solves any CAPTCHA, and clicks Submit manually.
+    """
+    profile = load_profile()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        job = row_to_job(row)
+        latest = conn.execute(
+            "SELECT pdf_path FROM tailored_outputs WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+
+    url = str(job.get("url") or "").strip()
+    if not url or not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Job does not have a valid application URL.")
+
+    try:
+        import playwright  # noqa: F401
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=501,
+            detail="Playwright is not installed. Run: pip install playwright && playwright install chromium",
+        ) from exc
+
+    pdf_path = str(latest["pdf_path"]) if latest and latest["pdf_path"] else ""
+    asyncio.create_task(launch_prefill_assist(url, profile, pdf_path))
+    return {
+        "status": "launched",
+        "url": url,
+        "pdf_attached": bool(pdf_path and Path(pdf_path).exists()),
+        "auto_submitted": False,
+        "message": "Chromium opened with pre-filled fields. Review everything, solve any CAPTCHA, and click Submit yourself.",
     }
 
 

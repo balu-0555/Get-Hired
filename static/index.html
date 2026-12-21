@@ -298,8 +298,12 @@
       <div id="tailor-result" class="mt-md hidden">
         <div class="row-between wrap gap-sm mb-sm">
           <span id="tailor-engine-badge" class="badge badge-info"></span>
-          <a id="tailor-pdf-link" class="btn btn-primary" href="#" target="_blank">Download Tailored PDF</a>
+          <div class="row wrap gap-sm">
+            <button id="btn-prefill-apply" class="btn btn-secondary" title="Opens visible Chromium, pre-fills contact info & uploads PDF. Never auto-submits.">Pre-Fill Application (Manual Submit)</button>
+            <a id="tailor-pdf-link" class="btn btn-primary" href="#" target="_blank">Download Tailored PDF</a>
+          </div>
         </div>
+        <p id="prefill-status" class="muted small mb-sm"></p>
         <label class="stat-label">Cover Note / Outreach Message</label>
         <textarea id="tailor-cover-note" class="input mt-xs" rows="9"></textarea>
         <div class="row-end mt-xs">
