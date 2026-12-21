@@ -4,13 +4,12 @@ from typing import Any
 
 import httpx
 
-from app.sources.base import normalize_posting
+from app.sources.base import normalize_posting, query_matches_text
 
 ARBEITNOW_URL = "https://www.arbeitnow.com/api/job-board-api"
 
 
 async def fetch_arbeitnow(query: str = "", limit: int = 30) -> list[dict[str, Any]]:
-    q_low = query.strip().lower()
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         resp = await client.get(ARBEITNOW_URL)
         resp.raise_for_status()
@@ -20,7 +19,7 @@ async def fetch_arbeitnow(query: str = "", limit: int = 30) -> list[dict[str, An
     for item in payload.get("data", []):
         title = str(item.get("title", ""))
         desc = str(item.get("description", ""))
-        if q_low and q_low not in title.lower() and q_low not in desc.lower():
+        if not query_matches_text(query, f"{title} {desc}"):
             continue
         jobs.append(
             normalize_posting(

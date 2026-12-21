@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.config import STATIC_DIR, ensure_dirs
 from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
-from app.eligibility import ELIGIBILITY_LABELS, evaluate_eligibility
+from app.eligibility import ELIGIBILITY_LABELS, compute_verdict, evaluate_eligibility
 from app.fresher_meta import extract_fresher_meta
 from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
@@ -159,8 +160,7 @@ async def health() -> dict[str, Any]:
 @app.get("/api/stats")
 def get_stats() -> dict[str, Any]:
     with get_conn() as conn:
-        total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-        eligible = conn.execute("SELECT COUNT(*) FROM jobs WHERE is_eligible = 1").fetchone()[0]
+        rows = conn.execute("SELECT * FROM jobs").fetchall()
         status_rows = conn.execute(
             "SELECT status, COUNT(*) as cnt FROM jobs GROUP BY status"
         ).fetchall()
@@ -171,9 +171,17 @@ def get_stats() -> dict[str, Any]:
             "SELECT best_track_name, COUNT(*) as cnt FROM jobs WHERE is_eligible = 1 GROUP BY best_track_name"
         ).fetchall()
 
+    verdict_counts = {"apply": 0, "check": 0, "blocked": 0}
+    for r in rows:
+        jd = row_to_job(r)
+        fm = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
+        v = compute_verdict(jd, fm.get("scam_flags"))
+        verdict_counts[v["verdict"]] = verdict_counts.get(v["verdict"], 0) + 1
+
     return {
-        "total_jobs": total,
-        "eligible_jobs": eligible,
+        "total_jobs": len(rows),
+        "eligible_jobs": verdict_counts["apply"],
+        "verdict_counts": verdict_counts,
         "by_status": {r["status"]: r["cnt"] for r in status_rows},
         "by_eligibility": {r["eligibility_tag"]: r["cnt"] for r in elig_rows},
         "by_track": {r["best_track_name"] or "General": r["cnt"] for r in track_rows},
@@ -233,20 +241,34 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
         "jobspy": fetch_jobspy,
     }
 
-    active_sources = [(src, fetchers[src]) for src in req.sources if src in fetchers]
-    results = await asyncio.gather(
-        *(fn(query=req.query, limit=req.limit_per_source) for _src, fn in active_sources),
-        return_exceptions=True,
-    )
+    async def _timed_fetch(src: str, fn: Any) -> tuple[str, list[dict[str, Any]], list[str], float, str | None]:
+        t0 = time.perf_counter()
+        try:
+            res = await fn(query=req.query, limit=req.limit_per_source)
+            elapsed = round(time.perf_counter() - t0, 2)
+            if isinstance(res, tuple):
+                items, board_errs = res
+                return src, items, board_errs, elapsed, None
+            return src, res, [], elapsed, None
+        except Exception as exc:
+            elapsed = round(time.perf_counter() - t0, 2)
+            return src, [], [], elapsed, str(exc)
 
-    for (src, _fn), res in zip(active_sources, results):
-        if isinstance(res, Exception):
-            source_results[src] = {"fetched": 0, "error": str(res)}
+    t_all = time.perf_counter()
+    active_sources = [(src, fetchers[src]) for src in req.sources if src in fetchers]
+    results = await asyncio.gather(*(_timed_fetch(src, fn) for src, fn in active_sources))
+    total_elapsed = round(time.perf_counter() - t_all, 2)
+
+    for src, items, board_errs, elapsed, err in results:
+        if err is not None:
+            source_results[src] = {"fetched": 0, "error": err, "elapsed_sec": elapsed}
         else:
-            raw_jobs.extend(res)
-            source_results[src] = {"fetched": len(res), "error": None}
+            raw_jobs.extend(items)
+            board_err_msg = "; ".join(board_errs[:5]) + (f" (+{len(board_errs)-5} more)" if len(board_errs) > 5 else "") if board_errs else None
+            source_results[src] = {"fetched": len(items), "error": board_err_msg, "elapsed_sec": elapsed}
 
     summary = _enrich_and_save_jobs(raw_jobs, profile)
+    summary["elapsed_sec"] = total_elapsed
     return {"summary": summary, "sources": source_results}
 
 
@@ -326,13 +348,20 @@ def api_list_jobs(
     profile = load_profile()
     prefs = profile.get("preferences") or {}
     enriched_jobs: list[dict[str, Any]] = []
+    verdict_counts = {"apply": 0, "check": 0, "blocked": 0}
     for r in rows:
         jd = row_to_job(r)
-        jd["fresher_meta"] = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
+        fm = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
+        v = compute_verdict(jd, fm.get("scam_flags"))
+        jd["fresher_meta"] = fm
         jd["evidence"] = evaluate_eligibility(jd, prefs).get("evidence", [])
+        jd["verdict"] = v["verdict"]
+        jd["verdict_label"] = v["verdict_label"]
+        jd["verdict_reason"] = v["verdict_reason"]
+        verdict_counts[v["verdict"]] = verdict_counts.get(v["verdict"], 0) + 1
         enriched_jobs.append(jd)
 
-    return {"jobs": enriched_jobs}
+    return {"jobs": enriched_jobs, "verdict_counts": verdict_counts}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -355,11 +384,13 @@ def api_get_job(job_id: int) -> dict[str, Any]:
         "nice_matched": [s for s in split_reqs["nice_to_have"] if s.lower() in user_skills_low],
         "nice_missing": [s for s in split_reqs["nice_to_have"] if s.lower() not in user_skills_low],
     }
+    fm = extract_fresher_meta(job_dict.get("title", ""), job_dict.get("description", ""))
+    v = compute_verdict(job_dict, fm.get("scam_flags"))
     return {
-        "job": job_dict,
+        "job": {**job_dict, **v},
         "tailored_outputs": [dict(t) for t in tailored],
         "requirements": req_breakdown,
-        "fresher_meta": extract_fresher_meta(job_dict.get("title", ""), job_dict.get("description", "")),
+        "fresher_meta": fm,
         "evidence": evaluate_eligibility(job_dict, profile.get("preferences") or {}).get("evidence", []),
     }
 

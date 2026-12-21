@@ -4,13 +4,12 @@ from typing import Any
 
 import httpx
 
-from app.sources.base import normalize_posting
+from app.sources.base import normalize_posting, query_matches_text
 
 REMOTEOK_URL = "https://remoteok.com/api"
 
 
 async def fetch_remoteok(query: str = "", limit: int = 30) -> list[dict[str, Any]]:
-    q_low = query.strip().lower()
     headers = {"User-Agent": "Get-Hired-Local-App/1.0"}
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True, headers=headers) as client:
         resp = await client.get(REMOTEOK_URL)
@@ -24,7 +23,7 @@ async def fetch_remoteok(query: str = "", limit: int = 30) -> list[dict[str, Any
         title = str(item.get("position", ""))
         desc = str(item.get("description", ""))
         tags = " ".join(str(t) for t in item.get("tags", []))
-        if q_low and q_low not in f"{title} {desc} {tags}".lower():
+        if not query_matches_text(query, f"{title} {desc} {tags}"):
             continue
         salary_min = item.get("salary_min")
         salary_max = item.get("salary_max")

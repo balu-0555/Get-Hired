@@ -12,6 +12,7 @@ TAG_REGION_LOCKED = "region_locked"
 TAG_LANGUAGE_MISMATCH = "language_mismatch"
 TAG_CLEARANCE_LOCKED = "clearance_locked"
 TAG_OFF_TARGET = "off_target_role"
+TAG_INSTITUTE_LOCKED = "institute_restricted"
 TAG_UNCLEAR = "unclear"
 
 ELIGIBILITY_LABELS = {
@@ -23,6 +24,7 @@ ELIGIBILITY_LABELS = {
     TAG_LANGUAGE_MISMATCH: "Language Mismatch",
     TAG_CLEARANCE_LOCKED: "Security Clearance / Citizenship",
     TAG_OFF_TARGET: "Off-Target Role",
+    TAG_INSTITUTE_LOCKED: "Institute Restricted",
     TAG_UNCLEAR: "Location Unclear",
 }
 
@@ -56,7 +58,17 @@ OFF_TARGET_TITLE_PATTERNS = [
     r"\bcivil\s+engineer\b",
     r"\belectrical\s+engineer\b",
     r"\btechnical\s+trainer\b",
+    r"\bsite\s+supervisor\b",
+    r"\bsite\s+engineer\b",
+    r"\bpatent\s+analyst\b",
+    r"\bhardware\s+(?:developer|engineer|design)\b",
+    r"\belectronics\s+(?:design|engineer|developer|hardware)\b",
 ]
+
+INSTITUTE_ONLY_RE = re.compile(
+    r"(?:\binstitute\s*:\s*([^.!?\n]{3,60}?)\s+only\b|\b((?:iit|nit|iiit|bits)(?:\s+[a-z]+)?)\s+only\b|\bonly\s+(?:for\s+)?((?:iit|nit|iiit|bits)(?:\s+[a-z]+)?)\s+(?:graduates?|students?|alumni|candidates?)\b)",
+    re.IGNORECASE,
+)
 
 CLEARANCE_DEALBREAKER_PATTERNS = [
     r"\bsecurity\s+clearance\b",
@@ -79,7 +91,7 @@ NON_ENGLISH_CUES: dict[str, list[str]] = {
         r"\b(?:und|der|die|das|ist|mit|für|auf|nicht|auch|ein|eine|einer|eines|bei|nach|oder|zur|zum)\b",
     ],
     "French": [
-        r"\b(?:nous\s+recherchons|vos\s+missions|profil\s+recherché|h/f|f/h|cdi|cdd|stage|alternance|développeur|ingénieur|expérience\s+en|connaissance\s+de|poste\s+basé|rejoignez|équipe|entreprise|compétences|français|maîtrise\s+de)\b",
+        r"\b(?:nous\s+recherchons|vos\s+missions|profil\s+recherché|h/f|f/h|cdi|cdd|offre\s+de\s+stage|stage\s+de|un\s+stage|en\s+stage|alternance|développeur|ingénieur|expérience\s+en|connaissance\s+de|poste\s+basé|rejoignez|équipe|entreprise|compétences|français|maîtrise\s+de)\b",
         r"\b(?:les|des|une|dans|pour|avec|sur|par|plus|pas|être|avoir|nous|vous|est|sont|qui|que)\b",
     ],
     "Spanish": [
@@ -271,10 +283,20 @@ def extract_years_required(text: str) -> int | None:
         c = chunk.strip()
         if not c:
             continue
+        c_low = c.lower()
         if COMPANY_HISTORY_RE.search(c) and not re.search(r"\b(?:required|must\s+have|minimum|applicant|candidate|seeking)\b", c, re.IGNORECASE):
+            continue
+        # "fresher or up to two years" / "up to 2 years" means 0 years minimum required!
+        if re.search(r"\b(?:up\s+to\s+(?:\d+|one|two|three|four|five)\s*(?:years?|yrs?)|fresher(?:s)?\s+(?:or|/|and)\s+up\s+to)\b", c_low):
+            matches.append(0)
             continue
         for pat in YEARS_PATTERNS:
             for m in pat.finditer(c):
+                # Skip matches immediately preceded by "up to"
+                prefix = c_low[max(0, m.start() - 10) : m.start()]
+                if "up to" in prefix:
+                    matches.append(0)
+                    continue
                 raw_val = m.group(1).lower()
                 yrs = WORD_NUMS.get(raw_val) if raw_val in WORD_NUMS else int(raw_val)
                 if yrs is not None and 0 < yrs <= 15:
@@ -397,6 +419,59 @@ def find_evidence_sentence(text: str, pattern: str) -> str:
     return ""
 
 
+def _check_institute_restriction(text: str, preferences: dict[str, Any]) -> tuple[str | None, str]:
+    user_college = str(preferences.get("institution") or "").lower()
+    for m in INSTITUTE_ONLY_RE.finditer(text or ""):
+        inst = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        if not inst:
+            continue
+        inst_low = inst.lower()
+        if user_college and inst_low in user_college:
+            return None, ""
+        sent = find_evidence_sentence(text, re.escape(m.group(0))) or m.group(0)
+        return inst, sent
+    return None, ""
+
+
+def compute_verdict(
+    job: dict[str, Any],
+    scam_flags: list[dict[str, str]] | None = None,
+) -> dict[str, str]:
+    """Single backend source of truth for Apply / Check / Blocked verdicts (used for list, detail, and counts)."""
+    flags = scam_flags or []
+    if not job.get("is_eligible", True):
+        return {
+            "verdict": "blocked",
+            "verdict_label": "Blocked",
+            "verdict_reason": str(job.get("eligibility_reason") or "Failed eligibility gate"),
+        }
+    if flags:
+        names = ", ".join(f.get("flag", "Scam signal") for f in flags)
+        return {
+            "verdict": "blocked",
+            "verdict_label": "Blocked",
+            "verdict_reason": f"Scam warning: {names}",
+        }
+    if job.get("eligibility_tag") == TAG_UNCLEAR:
+        return {
+            "verdict": "check",
+            "verdict_label": "Check",
+            "verdict_reason": str(job.get("eligibility_reason") or "Verify location/eligibility manually"),
+        }
+    score = float(job.get("match_score") or 0.0)
+    if score < 45.0:
+        return {
+            "verdict": "check",
+            "verdict_label": "Check",
+            "verdict_reason": f"Low skill match ({round(score)}%) — verify role fit manually",
+        }
+    return {
+        "verdict": "apply",
+        "verdict_label": "Apply",
+        "verdict_reason": str(job.get("eligibility_reason") or "Eligible match"),
+    }
+
+
 def evaluate_eligibility(
     job: dict[str, Any],
     preferences: dict[str, Any],
@@ -451,6 +526,19 @@ def evaluate_eligibility(
                 "is_eligible": False,
                 "evidence": evidence,
             }
+
+    # Institute restriction (e.g., "Institute: IIT Bombay Only")
+    inst_name, inst_sent = _check_institute_restriction(combined_str, preferences)
+    if inst_name:
+        evidence.append({"rule": "institute", "status": "reject", "sentence": inst_sent})
+        return {
+            "eligibility_tag": TAG_INSTITUTE_LOCKED,
+            "eligibility_reason": f"Restricted to {inst_name} only",
+            "seniority_tag": seniority_tag,
+            "years_required": years_required,
+            "is_eligible": False,
+            "evidence": evidence,
+        }
 
     # Language eligibility check (skip non-English postings or required unsupported languages)
     spoken = preferences.get("spoken_languages") or ["English", "Telugu", "Hindi"]

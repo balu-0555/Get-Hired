@@ -561,6 +561,95 @@ def test_part_a_audit_regressions(tmp_path: Path, monkeypatch):
     assert res_two["is_eligible"] is False
 
 
+def test_eight_fixes_regressions():
+    from app.eligibility import TAG_INSTITUTE_LOCKED, compute_verdict
+    from app.ollama_client import verify_summary_facts
+    from app.sources.base import query_matches_text
+
+    # 1. "early-stage ... each stage" must NOT be flagged as French; real French/German/Spanish stay blocked
+    en_stage = evaluate_eligibility(
+        {
+            "title": "MLOps Engineer (Fresher)",
+            "location": "KA, India",
+            "description": "Join our early-stage AI startup and own ML workflows at each stage of deployment.",
+        },
+        _prefs(),
+    )
+    assert en_stage["is_eligible"] is True
+
+    for lang_title, lang_desc in [
+        ("Développeur Python (H/F)", "Nous recherchons un développeur pour rejoindre notre équipe."),
+        ("Softwareentwickler (m/w/d)", "Wir suchen einen Entwickler. Deine Aufgaben: Python, Docker."),
+        ("Desarrollador Python", "Buscamos un desarrollador con experiencia en requisitos de backend."),
+    ]:
+        blocked = evaluate_eligibility(
+            {"title": lang_title, "location": "Remote", "description": lang_desc, "remote_flag": True},
+            _prefs(),
+        )
+        assert blocked["is_eligible"] is False
+
+    # 2. "up to two years" / "fresher or up to 2 years" passes 1-year limit
+    up_to = evaluate_eligibility(
+        {
+            "title": "Fresher AI Developer",
+            "location": "Remote, India",
+            "description": "You can be a fresher, or have up to two years of experience.",
+            "remote_flag": True,
+        },
+        _prefs(),
+    )
+    assert up_to["is_eligible"] is True
+    assert up_to["years_required"] == 0
+
+    # 3. "IIT Bombay Only" blocked unless user's college matches
+    iit_blocked = evaluate_eligibility(
+        {
+            "title": "AI & Full Stack Developer",
+            "location": "Mumbai, India",
+            "description": "Institute: IIT Bombay Only. Experience: Fresher / 0-2 years.",
+        },
+        {**_prefs(), "institution": "Pace Institute of Technology and Sciences"},
+    )
+    assert iit_blocked["eligibility_tag"] == TAG_INSTITUTE_LOCKED
+    assert iit_blocked["is_eligible"] is False
+
+    iit_allowed = evaluate_eligibility(
+        {
+            "title": "AI & Full Stack Developer",
+            "location": "Mumbai, India",
+            "description": "Institute: IIT Bombay Only.",
+        },
+        {**_prefs(), "institution": "IIT Bombay"},
+    )
+    assert iit_allowed["is_eligible"] is True
+
+    # 4. Scam flags force Blocked in single backend compute_verdict with a reason
+    v_scam = compute_verdict(
+        {"is_eligible": True, "eligibility_tag": "india_location", "match_score": 90.0},
+        scam_flags=[{"flag": "Upfront payment", "snippet": "pay Rs 2000"}],
+    )
+    assert v_scam["verdict"] == "blocked"
+    assert "Upfront payment" in v_scam["verdict_reason"]
+
+    # 5. Search matches query words separately and ignores "fresher" as required literal text
+    assert query_matches_text("python fresher", "Backend Engineer — Python & FastAPI") is True
+    assert query_matches_text("python react fresher", "Backend Engineer — Python & FastAPI") is False
+
+    # 7. Site Supervisor, Patent Analyst, Hardware developer, Electronics Design blocked
+    for title in ["Site Supervisor", "Patent Analyst Intern", "Hardware developer intern", "Electronics Design Intern"]:
+        res = evaluate_eligibility({"title": title, "location": "India", "description": "Freshers welcome"}, _prefs())
+        assert res["is_eligible"] is False, f"Expected blocked for: {title}"
+
+    # 8. Ollama fact guard rejects unsupported "including desktop support tasks"
+    prof = _fixture_profile()
+    ok, reason = verify_summary_facts(
+        "Interned in security testing, including desktop support tasks.",
+        prof,
+    )
+    assert ok is False
+    assert "desktop support" in reason.lower()
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

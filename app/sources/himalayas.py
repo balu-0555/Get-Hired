@@ -4,14 +4,13 @@ from typing import Any
 
 import httpx
 
-from app.sources.base import normalize_posting
+from app.sources.base import normalize_posting, query_matches_text
 
 HIMALAYAS_URL = "https://himalayas.app/jobs/api"
 
 
 async def fetch_himalayas(query: str = "", limit: int = 30) -> list[dict[str, Any]]:
     params: dict[str, Any] = {"limit": min(max(limit, 1), 50)}
-    q_low = query.strip().lower()
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
         resp = await client.get(HIMALAYAS_URL, params=params)
         resp.raise_for_status()
@@ -21,7 +20,7 @@ async def fetch_himalayas(query: str = "", limit: int = 30) -> list[dict[str, An
     for item in payload.get("jobs", []):
         title = str(item.get("title") or "")
         desc = str(item.get("description") or item.get("excerpt") or "")
-        if q_low and q_low not in f"{title} {desc}".lower():
+        if not query_matches_text(query, f"{title} {desc}"):
             continue
         restrictions = item.get("locationRestrictions") or []
         location = ", ".join(str(r) for r in restrictions) if restrictions else "Worldwide Remote"

@@ -42,11 +42,10 @@ function esc(str) {
 }
 
 function verdictOf(job) {
-  if (!job.is_eligible) return { key: "blocked", label: "Blocked", cls: "badge-bad" };
-  if (job.eligibility_tag === "unclear" || job.match_score < 45) {
-    return { key: "check", label: "Check", cls: "badge-warn" };
-  }
-  return { key: "apply", label: "Apply", cls: "badge-good" };
+  const key = job.verdict || (!job.is_eligible ? "blocked" : (job.eligibility_tag === "unclear" || job.match_score < 45 ? "check" : "apply"));
+  const cls = key === "blocked" ? "badge-bad" : (key === "check" ? "badge-warn" : "badge-good");
+  const label = job.verdict_label || (key === "blocked" ? "Blocked" : (key === "check" ? "Check" : "Apply"));
+  return { key, label, cls, reason: job.verdict_reason || job.eligibility_reason || "" };
 }
 
 function initTabs() {
@@ -400,9 +399,9 @@ async function loadJobs() {
   if (track) params.set("track_id", track);
 
   const data = await api(`/api/jobs?${params.toString()}`);
-  const applyCount = data.jobs.filter((j) => verdictOf(j).key === "apply").length;
-  document.getElementById("nav-elig-count").textContent = applyCount;
-  document.getElementById("stat-eligible").textContent = applyCount;
+  const counts = data.verdict_counts || { apply: 0, check: 0, blocked: 0 };
+  document.getElementById("nav-elig-count").textContent = counts.apply || 0;
+  document.getElementById("stat-eligible").textContent = counts.apply || 0;
   let filtered = data.jobs;
   if (state.verdictFilter !== "all") {
     filtered = filtered.filter((j) => verdictOf(j).key === state.verdictFilter);

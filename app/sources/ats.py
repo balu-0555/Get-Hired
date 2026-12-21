@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
 
-from app.sources.base import normalize_posting
+from app.sources.base import normalize_posting, query_matches_text
 
 # Curated public Greenhouse boards known to hire globally/remote or in India.
 DEFAULT_GREENHOUSE_BOARDS = [
@@ -54,40 +55,59 @@ DEFAULT_ASHBY_BOARDS = [
     "perplexity",
 ]
 
+MAX_CONCURRENT_BOARDS = 8
+
+
+async def _fetch_all_boards(
+    boards: list[str],
+    worker: Any,
+    limit: int,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    sem = asyncio.Semaphore(MAX_CONCURRENT_BOARDS)
+    errors: list[str] = []
+
+    async def _run(board: str) -> list[dict[str, Any]]:
+        async with sem:
+            try:
+                return await worker(board)
+            except Exception as exc:
+                errors.append(f"{board}: {type(exc).__name__}")
+                return []
+
+    results = await asyncio.gather(*(_run(b) for b in boards))
+    jobs: list[dict[str, Any]] = []
+    for batch in results:
+        for item in batch:
+            jobs.append(item)
+            if len(jobs) >= limit:
+                return jobs, errors
+    return jobs, errors
+
 
 async def fetch_greenhouse(
     query: str = "",
     limit: int = 30,
     boards: list[str] | None = None,
-) -> list[dict[str, Any]]:
-    q_low = query.strip().lower()
+) -> tuple[list[dict[str, Any]], list[str]]:
     target_boards = boards or DEFAULT_GREENHOUSE_BOARDS
-    jobs: list[dict[str, Any]] = []
-
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-        for board in target_boards:
-            if len(jobs) >= limit:
-                break
-            try:
-                resp = await client.get(
-                    f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs",
-                    params={"content": "true"},
-                )
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
-            except Exception:
-                continue
-
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        async def worker(board: str) -> list[dict[str, Any]]:
+            resp = await client.get(
+                f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs",
+                params={"content": "true"},
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            data = resp.json()
+            out: list[dict[str, Any]] = []
             for item in data.get("jobs", []):
                 title = str(item.get("title") or "")
                 loc = str((item.get("location") or {}).get("name") or "")
                 content = str(item.get("content") or "")
-                haystack = f"{title} {loc} {content}".lower()
-                if q_low and q_low not in haystack:
+                if not query_matches_text(query, f"{title} {loc} {content}"):
                     continue
-                is_remote = "remote" in loc.lower() or "worldwide" in loc.lower() or "anywhere" in loc.lower()
-                jobs.append(
+                is_remote = any(k in loc.lower() for k in ("remote", "worldwide", "anywhere"))
+                out.append(
                     normalize_posting(
                         source=f"greenhouse:{board}",
                         unique_key=f"{board}:{item.get('id')}",
@@ -100,51 +120,42 @@ async def fetch_greenhouse(
                         posted_at=str(item.get("updated_at") or ""),
                     )
                 )
-                if len(jobs) >= limit:
-                    break
-    return jobs
+            return out
+
+        return await _fetch_all_boards(target_boards, worker, limit)
 
 
 async def fetch_lever(
     query: str = "",
     limit: int = 30,
     boards: list[str] | None = None,
-) -> list[dict[str, Any]]:
-    q_low = query.strip().lower()
+) -> tuple[list[dict[str, Any]], list[str]]:
     target_boards = boards or DEFAULT_LEVER_BOARDS
-    jobs: list[dict[str, Any]] = []
-
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-        for board in target_boards:
-            if len(jobs) >= limit:
-                break
-            try:
-                resp = await client.get(
-                    f"https://api.lever.co/v0/postings/{board}",
-                    params={"mode": "json"},
-                )
-                if resp.status_code != 200:
-                    continue
-                items = resp.json()
-                if not isinstance(items, list):
-                    continue
-            except Exception:
-                continue
-
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        async def worker(board: str) -> list[dict[str, Any]]:
+            resp = await client.get(
+                f"https://api.lever.co/v0/postings/{board}",
+                params={"mode": "json"},
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            items = resp.json()
+            if not isinstance(items, list):
+                return []
+            out: list[dict[str, Any]] = []
             for item in items:
                 title = str(item.get("text") or "")
                 cats = item.get("categories") or {}
                 loc = str(cats.get("location") or "")
                 desc = str(item.get("descriptionPlain") or item.get("description") or "")
-                lists = item.get("lists") or []
-                for blk in lists:
+                for blk in item.get("lists") or []:
                     if isinstance(blk, dict):
                         desc += f"\n{blk.get('text', '')}\n{blk.get('content', '')}"
-                if q_low and q_low not in f"{title} {loc} {desc}".lower():
+                if not query_matches_text(query, f"{title} {loc} {desc}"):
                     continue
                 workplace = str(item.get("workplaceType") or "").lower()
                 is_remote = workplace == "remote" or "remote" in loc.lower()
-                jobs.append(
+                out.append(
                     normalize_posting(
                         source=f"lever:{board}",
                         unique_key=f"{board}:{item.get('id')}",
@@ -157,42 +168,32 @@ async def fetch_lever(
                         posted_at=str(item.get("createdAt") or ""),
                     )
                 )
-                if len(jobs) >= limit:
-                    break
-    return jobs
+            return out
+
+        return await _fetch_all_boards(target_boards, worker, limit)
 
 
 async def fetch_ashby(
     query: str = "",
     limit: int = 30,
     boards: list[str] | None = None,
-) -> list[dict[str, Any]]:
-    q_low = query.strip().lower()
+) -> tuple[list[dict[str, Any]], list[str]]:
     target_boards = boards or DEFAULT_ASHBY_BOARDS
-    jobs: list[dict[str, Any]] = []
-
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-        for board in target_boards:
-            if len(jobs) >= limit:
-                break
-            try:
-                resp = await client.get(
-                    f"https://api.ashbyhq.com/posting-api/job-board/{board}",
-                )
-                if resp.status_code != 200:
-                    continue
-                data = resp.json()
-            except Exception:
-                continue
-
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        async def worker(board: str) -> list[dict[str, Any]]:
+            resp = await client.get(f"https://api.ashbyhq.com/posting-api/job-board/{board}")
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            data = resp.json()
+            out: list[dict[str, Any]] = []
             for item in data.get("jobs", []):
                 title = str(item.get("title") or "")
                 loc = str(item.get("location") or "")
                 desc = str(item.get("descriptionPlain") or item.get("descriptionHtml") or "")
-                if q_low and q_low not in f"{title} {loc} {desc}".lower():
+                if not query_matches_text(query, f"{title} {loc} {desc}"):
                     continue
                 is_remote = bool(item.get("isRemote")) or "remote" in loc.lower()
-                jobs.append(
+                out.append(
                     normalize_posting(
                         source=f"ashby:{board}",
                         unique_key=f"{board}:{item.get('id')}",
@@ -205,6 +206,6 @@ async def fetch_ashby(
                         posted_at=str(item.get("publishedAt") or ""),
                     )
                 )
-                if len(jobs) >= limit:
-                    break
-    return jobs
+            return out
+
+        return await _fetch_all_boards(target_boards, worker, limit)

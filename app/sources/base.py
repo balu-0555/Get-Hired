@@ -7,6 +7,19 @@ from typing import Any
 
 TAG_RE = re.compile(r"<[^>]+>")
 WS_RE = re.compile(r"\s+")
+STOP_QUERY_WORDS = {"fresher", "freshers", "entry", "level", "junior", "intern", "internship", "job", "jobs", "role", "roles"}
+
+
+def query_matches_text(query: str, text: str) -> bool:
+    """Match query words separately; treat 'fresher' as an eligibility level filter, not required literal text."""
+    raw = (query or "").strip().lower()
+    if not raw:
+        return True
+    tokens = [t for t in re.findall(r"[a-z0-9+#.]{2,}", raw) if t not in STOP_QUERY_WORDS]
+    if not tokens:
+        return True
+    hay = (text or "").lower()
+    return all(tok in hay for tok in tokens)
 
 
 def strip_html(text: str) -> str:

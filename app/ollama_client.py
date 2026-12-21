@@ -1,11 +1,53 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 from app.config import OLLAMA_BASE_URL, OLLAMA_MODEL
 from app.profile import flatten_skills
+
+# Phrases indicating the LLM fabricated experience/tasks outside the candidate's verified profile.
+_CLAIM_STOP_PHRASES = [
+    "desktop support",
+    "help desk",
+    "helpdesk",
+    "customer service",
+    "sales target",
+    "manage a team",
+    "led a team",
+    "years of industry",
+    "production outage",
+]
+
+
+def verify_summary_facts(summary: str, profile: dict[str, Any]) -> tuple[bool, str]:
+    """Reject LLM summaries that claim tasks/roles/skills not backed by the verified profile."""
+    s_low = (summary or "").lower()
+    if not s_low.strip():
+        return False, "empty summary"
+
+    profile_blob = str(profile).lower()
+
+    # Check common invented task claims (e.g., "including desktop support tasks")
+    for phrase in _CLAIM_STOP_PHRASES:
+        if phrase in s_low and phrase not in profile_blob:
+            return False, f"unsupported claim: '{phrase}'"
+
+    # Check "including ... tasks" clauses referencing words absent from profile
+    for m in re.finditer(r"\bincluding\s+([^.;]{3,50}?)\s+tasks?\b", s_low):
+        claimed = m.group(1).strip()
+        if claimed and claimed not in profile_blob:
+            return False, f"unsupported task claim: '{claimed} tasks'"
+
+    # Never invent internship/project experience when profile has none
+    if not profile.get("experience") and re.search(r"\bintern(?:ed|ship|ships)?\b", s_low):
+        return False, "claims internship with empty experience"
+    if not profile.get("projects") and re.search(r"\bprojects?\b", s_low):
+        return False, "claims projects with empty projects list"
+
+    return True, ""
 
 
 PREFERRED_MODELS = ["qwen2.5:3b", "llama3.2:3b", "qwen2.5:1.5b"]
@@ -92,7 +134,10 @@ async def generate_tailored_summary(
             resp.raise_for_status()
             text = (resp.json().get("response") or "").strip().strip('"')
             if text and len(text.split()) <= 65:
-                return text, True
+                ok, _reason = verify_summary_facts(text, profile)
+                if ok:
+                    return text, True
+                return fallback, False
     except Exception:
         pass
     return fallback, False
