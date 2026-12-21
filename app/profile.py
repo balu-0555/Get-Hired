@@ -22,6 +22,10 @@ def load_profile() -> dict[str, Any]:
 
 def save_profile(profile: dict[str, Any]) -> dict[str, Any]:
     ensure_dirs()
+    # Always keep a backup of the previous profile before overwriting.
+    if PROFILE_PATH.exists():
+        backup_path = PROFILE_PATH.with_suffix(".yaml.bak")
+        shutil.copyfile(PROFILE_PATH, backup_path)
     normalized = _normalize_profile(profile)
     with PROFILE_PATH.open("w", encoding="utf-8") as fh:
         yaml.safe_dump(normalized, fh, sort_keys=False, allow_unicode=True)

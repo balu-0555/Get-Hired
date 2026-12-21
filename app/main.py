@@ -189,6 +189,12 @@ def api_get_profile() -> dict[str, Any]:
 
 @app.put("/api/profile")
 def api_save_profile(payload: ProfilePayload) -> dict[str, Any]:
+    # Prevent accidental empty `{}` or partial saves from wiping the user's profile.
+    if not payload.model_fields_set or "identity" not in payload.model_fields_set or not payload.identity:
+        raise HTTPException(
+            status_code=400,
+            detail="Refusing empty or partial profile save. Include identity and full profile fields.",
+        )
     saved = save_profile(payload.model_dump())
     rescored = _rescore_all_jobs(saved)
     return {"profile": saved, "flat_skills": flatten_skills(saved), "rescored_jobs": rescored}
@@ -262,7 +268,7 @@ def api_add_manual_job(req: ManualJobRequest) -> dict[str, Any]:
     )
     elig = evaluate_eligibility(raw, profile.get("preferences") or {})
     match = match_job_to_profile(raw, profile)
-    merged = {**raw, **elig, **match, "status": "saved"}
+    merged = {**raw, **elig, **match, "status": "new"}
     with get_conn() as conn:
         job_id, _ = upsert_job(conn, merged)
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

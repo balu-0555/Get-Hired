@@ -474,6 +474,49 @@ def test_claude_audit_regressions(tmp_path: Path, monkeypatch):
         assert len(r.json()["jobs"]) == 4
 
 
+def test_profile_wipe_and_second_audit_regressions(tmp_path: Path, monkeypatch):
+    from app.fresher_meta import extract_fresher_meta
+    from app.matcher import extract_skills_from_text
+
+    # 1. "Experience of 3+ years." must fail fresher filter
+    res_exp = evaluate_eligibility(
+        {"title": "Software Engineer", "location": "Hyderabad, India", "description": "Experience of 3+ years."},
+        _prefs(),
+    )
+    assert res_exp["years_required"] == 3
+    assert res_exp["is_eligible"] is False
+
+    # 2. "Candidates must pay a fee of Rs. 5000 before joining" -> scam warning, NEVER shown as pay!
+    m_scam = extract_fresher_meta("Trainee", "Candidates must pay a fee of Rs. 5000 before joining.")
+    assert any(f["flag"] == "Upfront payment" for f in m_scam["scam_flags"])
+    assert m_scam["compensation"] == ""
+
+    # 3. "You must sign a bond for 2 years" caught
+    m_bond = extract_fresher_meta("Developer", "You must sign a bond for 2 years.")
+    assert "bond for 2 years" in m_bond["service_bond"].lower()
+
+    # 4. "60% or above" caught as cutoff (while "99% uptime" stays empty)
+    assert extract_fresher_meta("Fresher", "60% or above required.")["cgpa_cutoff"] == "60%+"
+    assert extract_fresher_meta("SRE", "99% uptime SLA required.")["cgpa_cutoff"] == ""
+
+    # 5. "Express" caught in plain skills list, while "express your ideas" stays ignored
+    assert "Express" in extract_skills_from_text("Skills: Node.js, Express, MongoDB")
+    assert "Express" not in extract_skills_from_text("Please express your ideas clearly.")
+
+    # 6. Sending empty {} to PUT /api/profile must be rejected (400) and never wipe profile
+    db_file = tmp_path / "wipe.db"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    init_db(db_file)
+    with TestClient(main.app) as client:
+        r = client.put("/api/profile", json={})
+        assert r.status_code == 400
+        # Manual job defaults to status "new" (not auto "saved")
+        r = client.post("/api/jobs/manual", json={"title": "QA Intern", "company": "Demo", "location": "India"})
+        assert r.status_code == 200
+        assert r.json()["status"] == "new"
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

@@ -231,6 +231,10 @@ YEARS_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
+        r"\bexperience\s+of\s+(\d{1,2})\s*(?:\+|to\s*\d{1,2}|[-–]\s*\d{1,2})?\s*(?:years?|yrs?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(?:minimum|min\.?|at\s+least)\s+(?:of\s+)?(?:experience\s+of\s+)?(\d{1,2})\s*(?:\+|to\s*\d{1,2}|[-–]\s*\d{1,2})?\s*(?:years?|yrs?)\b",
         re.IGNORECASE,
     ),

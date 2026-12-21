@@ -141,7 +141,7 @@ h3 { font-size: 16px; }
   padding: 12px; font-size: 12.5px; line-height: 1.55; color: #cbd5e1;
   white-space: pre-wrap; max-height: 360px; overflow-y: auto;
 }
-.mobile-back { display: none; margin-bottom: 10px; }
+.btn.mobile-back { display: none; margin-bottom: 10px; }
 
 /* Cards & Subcards */
 .card {
@@ -271,6 +271,10 @@ code { background: #0b1120; padding: 1px 5px; border-radius: 4px; font-size: 12p
   .split-view.show-detail .job-list { display: none; }
   .split-view.show-detail .job-detail { display: block; }
   .split-view.show-detail .mobile-back { display: inline-flex; }
+  .tab-panel.detail-open .filter-strip,
+  .tab-panel.detail-open .toolbar { display: none; }
+  .nav { padding-bottom: 0; margin-bottom: 0; }
+  .sidebar { gap: 6px; padding: 8px 12px; }
   .toolbar { flex-wrap: wrap; }
   .gap-row { grid-template-columns: 110px 1fr 84px; }
 }

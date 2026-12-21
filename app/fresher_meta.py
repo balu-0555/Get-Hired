@@ -34,7 +34,7 @@ BRANCH_PATTERNS: dict[str, str] = {
 }
 
 BOND_RE = re.compile(
-    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond|(?:service|employment|training|mandatory)\s+(?:bond|agreement)|bond\s+of\s+\d+\s*(?:years?|yrs?|months?))\b[^.!?\n]{0,40})",
+    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond|(?:service|employment|training|mandatory)\s+(?:bond|agreement)|bond\s+(?:of|for)\s+\d+(?:\.\d+)?\s*(?:years?|yrs?|months?))\b[^.!?\n]{0,40})",
     re.IGNORECASE,
 )
 
@@ -43,11 +43,16 @@ COMP_PATTERNS = [
     re.compile(r"\b\d+(?:\.\d+)?\s*(?:-|to|–)?\s*\d*(?:\.\d+)?\s*lpa\b", re.IGNORECASE),
 ]
 
+FEE_LINE_RE = re.compile(
+    r"\b(?:pay\s+(?:a\s+)?fee|registration\s+fee|application\s+fee|security\s+deposit|refundable\s+deposit|enrollment\s+fee|upfront\s+payment)\b",
+    re.IGNORECASE,
+)
+
 SCAM_RULES: list[tuple[str, str]] = [
     ("Registration fee", r"\b(?:registration|enrollment|onboarding|application)\s+fees?\b(?!\s+processing\s+module)"),
     ("Security deposit", r"\b(?:security|refundable)\s+deposit\b"),
     ("Pay for training", r"\b(?:pay|paid|charge)\s+(?:for\s+)?(?:the\s+)?(?:training|internship|course|certificate)\b|\btraining\s+cum\s+placement\s+fee\b"),
-    ("Upfront payment", r"\b(?:upfront\s+payment|pay\s+before\s+joining|fee\s+applicable)\b"),
+    ("Upfront payment", r"\b(?:upfront\s+payment|pay\s+before\s+joining|fee\s+applicable|pay\s+(?:a\s+)?fee\s+of\b.{0,40}|must\s+pay.{0,35}(?:before\s+joining|to\s+join|rs\.?|inr|₹))\b"),
     ("WhatsApp/Telegram-only", r"\b(?:whatsapp|telegram)\s+(?:only|number\s+only|to\s+apply|me\s+at)\b"),
 ]
 
@@ -76,11 +81,13 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
         cgpa_cutoff = f"CGPA ≥ {val}"
     else:
         for chunk in re.split(r"[\n\r.!?;]+", text):
-            if ACADEMIC_CONTEXT_RE.search(chunk) and "uptime" not in chunk.lower() and "sla" not in chunk.lower():
-                pm = ACADEMIC_PCT_RE.search(chunk)
-                if pm and int(pm.group(1)) >= 50:
-                    cgpa_cutoff = f"{pm.group(1)}%+"
-                    break
+            cl = chunk.lower()
+            if any(bad in cl for bad in ("uptime", "sla", "availability", "accuracy")):
+                continue
+            pm = ACADEMIC_PCT_RE.search(chunk)
+            if pm and int(pm.group(1)) >= 50:
+                cgpa_cutoff = f"{pm.group(1)}%+"
+                break
 
     # Branches
     branches = [label for label, pat in BRANCH_PATTERNS.items() if re.search(pat, low)]
@@ -100,15 +107,20 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
         if not re.search(r"\bno\s+(?:service\s+)?(?:bond|agreement)\b", snippet, re.IGNORECASE):
             service_bond = snippet[:100]
 
-    # Stipend / CTC
+    # Stipend / CTC (skip lines discussing registration/upfront fees so a scam fee is never shown as pay!)
     compensation = ""
-    for pat in COMP_PATTERNS:
-        m = pat.search(text)
-        if m:
-            val = re.sub(r"\s+", " ", m.group(0)).strip()
-            if len(val) >= 4:
-                compensation = val[:60]
-                break
+    for chunk in re.split(r"[\n\r.!?;]+", text):
+        if FEE_LINE_RE.search(chunk):
+            continue
+        for pat in COMP_PATTERNS:
+            m = pat.search(chunk)
+            if m:
+                val = re.sub(r"\s+", " ", m.group(0)).strip()
+                if len(val) >= 4:
+                    compensation = val[:60]
+                    break
+        if compensation:
+            break
 
     # Likely scam flags (skip negated phrases like "We do not ask for any security deposit" and product modules)
     scam_flags: list[dict[str, str]] = []

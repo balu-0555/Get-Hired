@@ -377,6 +377,7 @@ async function selectJob(jobId, openMobile = true) {
 
   if (openMobile && window.innerWidth <= 860) {
     document.getElementById("split-view").classList.add("show-detail");
+    document.getElementById("tab-jobs").classList.add("detail-open");
   }
   // Highlight matching row
   document.getElementById("jobs-list").innerHTML = state.jobs.map(renderJobRow).join("");
@@ -384,6 +385,7 @@ async function selectJob(jobId, openMobile = true) {
 
 function closeMobileDetail() {
   document.getElementById("split-view").classList.remove("show-detail");
+  document.getElementById("tab-jobs").classList.remove("detail-open");
 }
 
 async function loadJobs() {
@@ -398,6 +400,9 @@ async function loadJobs() {
   if (track) params.set("track_id", track);
 
   const data = await api(`/api/jobs?${params.toString()}`);
+  const applyCount = data.jobs.filter((j) => verdictOf(j).key === "apply").length;
+  document.getElementById("nav-elig-count").textContent = applyCount;
+  document.getElementById("stat-eligible").textContent = applyCount;
   let filtered = data.jobs;
   if (state.verdictFilter !== "all") {
     filtered = filtered.filter((j) => verdictOf(j).key === state.verdictFilter);

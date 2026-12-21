@@ -26,7 +26,13 @@ SKILL_CATALOG: dict[str, list[str]] = {
     "Vue": [r"\bvue(?:\.js|js)?\b"],
     "Angular": [r"\bangular\b"],
     "Node.js": [r"\bnode(?:\.js|js)?\b"],
-    "Express": [r"\bexpress(?:\.js|js)\b", r"\bnode(?:\.js|js)?\s*(?:/|,|and)\s*express\b", r"\bexpress\s+(?:api|server|backend|framework|middleware)\b"],
+    "Express": [
+        r"\bexpress(?:\.js|js)\b",
+        r"\bnode(?:\.js|js)?\s*(?:/|,|and)\s*express\b",
+        r"\bexpress\s+(?:api|server|backend|framework|middleware)\b",
+        r"(?:,\s*|/\s*|\band\s+)Express\b",
+        r"\bExpress(?:\s*,|\s*/|\s+and\s+(?:Node|React|MongoDB|PostgreSQL|TypeScript|JavaScript))",
+    ],
     "FastAPI": [r"\bfastapi\b"],
     "Django": [r"\bdjango\b"],
     "Flask": [r"\bflask\b"],
@@ -210,12 +216,12 @@ def extract_skills_from_text(text: str) -> list[str]:
     low = raw.lower()
     found: list[str] = []
     # Case-sensitive patterns (disambiguates capitalized React/Excel in skill lists from verbs "react quickly"/"excel in a team")
-    case_sensitive_skills = {"React", "Microsoft Excel"}
+    case_sensitive_skills = {"React", "Microsoft Excel", "Express"}
     for skill, patterns in SKILL_CATALOG.items():
         if skill in case_sensitive_skills:
             hit = False
             for pat in patterns:
-                flags = 0 if ("React" in pat or "Excel" in pat) else re.IGNORECASE
+                flags = 0 if ("React" in pat or "Excel" in pat or "Express" in pat) else re.IGNORECASE
                 if re.search(pat, raw, flags=flags):
                     hit = True
                     break
