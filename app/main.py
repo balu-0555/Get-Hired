@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -41,6 +42,33 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Get-Hired", version="0.1.0", lifespan=lifespan)
+# Protect local profile/data from DNS rebinding attacks.
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=["127.0.0.1", "localhost", "testserver", "::1"],
+)
+
+
+class PreferencesPayload(BaseModel):
+    experience_level: str = "fresher"
+    max_years_required: int = Field(default=1, ge=0, le=15)
+    home_country: str = "India"
+    preferred_cities: list[str] = Field(default_factory=list)
+    include_india_remote: bool = True
+    include_worldwide_remote: bool = True
+    include_visa_sponsorship: bool = True
+    spoken_languages: list[str] = Field(default_factory=lambda: ["English"])
+
+
+class ProfilePayload(BaseModel):
+    identity: dict[str, Any] = Field(default_factory=dict)
+    preferences: PreferencesPayload = Field(default_factory=PreferencesPayload)
+    skills: dict[str, list[str]] = Field(default_factory=dict)
+    role_tracks: list[dict[str, Any]] = Field(default_factory=list)
+    education: list[dict[str, Any]] = Field(default_factory=list)
+    projects: list[dict[str, Any]] = Field(default_factory=list)
+    experience: list[dict[str, Any]] = Field(default_factory=list)
+    certifications: list[Any] = Field(default_factory=list)
 
 
 class FetchRequest(BaseModel):
@@ -152,8 +180,8 @@ def api_get_profile() -> dict[str, Any]:
 
 
 @app.put("/api/profile")
-def api_save_profile(payload: dict[str, Any]) -> dict[str, Any]:
-    saved = save_profile(payload)
+def api_save_profile(payload: ProfilePayload) -> dict[str, Any]:
+    saved = save_profile(payload.model_dump())
     rescored = _rescore_all_jobs(saved)
     return {"profile": saved, "flat_skills": flatten_skills(saved), "rescored_jobs": rescored}
 
@@ -165,7 +193,10 @@ async def api_import_pdf(file: UploadFile = File(...)) -> dict[str, Any]:
     content = await file.read()
     if len(content) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="PDF file exceeds 10 MB limit")
-    extracted = extract_resume_facts_from_pdf(content)
+    try:
+        extracted = extract_resume_facts_from_pdf(content)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Could not parse PDF file. Ensure it is a valid, uncorrupted PDF.") from exc
     return {"extracted": extracted}
 
 
@@ -207,7 +238,8 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
 @app.post("/api/jobs/manual")
 def api_add_manual_job(req: ManualJobRequest) -> dict[str, Any]:
     profile = load_profile()
-    unique_key = req.url.strip() or f"{req.company}:{req.title}:{req.location}"
+    # Include company, title, and location so distinct jobs sharing a careers portal URL never overwrite each other.
+    unique_key = f"{req.company.strip().lower()}:{req.title.strip().lower()}:{req.location.strip().lower()}:{req.url.strip()}"
     raw = normalize_posting(
         source="manual",
         unique_key=unique_key,

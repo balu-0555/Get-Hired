@@ -399,6 +399,81 @@ def test_fresher_meta_scam_flags_and_evidence():
     assert any("Experience: 3-5 years" in item["sentence"] for item in ev["evidence"])
 
 
+def test_claude_audit_regressions(tmp_path: Path, monkeypatch):
+    import asyncio
+    from app.fresher_meta import extract_fresher_meta
+    from app.ollama_client import generate_tailored_summary
+
+    # 1. Negated visa / relocation must NOT count as sponsorship
+    for phrase in [
+        "Unable to provide visa sponsorship for this role.",
+        "No relocation assistance is offered.",
+    ]:
+        res = evaluate_eligibility(
+            {"title": "Software Engineer", "location": "Austin, US", "description": phrase},
+            _prefs(),
+        )
+        assert res["eligibility_tag"] == TAG_REGION_LOCKED, f"Failed for: {phrase}"
+        assert res["is_eligible"] is False
+
+    # 2. "2+ years in Python" and "Three years of experience" must fail fresher limit (max_years=1)
+    for phrase, expected_yrs in [
+        ("Requires 2+ years in Python.", 2),
+        ("Three years of experience required.", 3),
+    ]:
+        res = evaluate_eligibility(
+            {"title": "Backend Engineer", "location": "Hyderabad, India", "description": phrase},
+            _prefs(),
+        )
+        assert res["years_required"] == expected_yrs, f"Failed for: {phrase}"
+        assert res["is_eligible"] is False
+
+    # 3. Negated deposit & engineering product fee module must NOT trigger scam warnings
+    assert extract_fresher_meta("QA Intern", "We do not ask for any security deposit.")["scam_flags"] == []
+    assert extract_fresher_meta("Backend Intern", "Build the application fee processing module.")["scam_flags"] == []
+
+    # 4. "2 year bond" and "Minimum 7.5 CGPA" must be caught; "99% uptime" must NOT become academic cutoff
+    m_bond = extract_fresher_meta("Developer", "2 year bond applies. Minimum 7.5 CGPA required.")
+    assert "2 year bond" in m_bond["service_bond"].lower()
+    assert m_bond["cgpa_cutoff"] == "CGPA ≥ 7.5"
+    assert extract_fresher_meta("SRE", "Maintain 99% uptime across services.")["cgpa_cutoff"] == ""
+
+    # 5. Summary fallback must NEVER invent internship/project experience when profile has none
+    empty_profile = {"identity": {}, "education": [{"degree": "B.Tech CS"}], "skills": {"languages": ["Python"]}, "experience": [], "projects": []}
+    summary, used_ollama = asyncio.run(generate_tailored_summary({"title": "Intern"}, empty_profile, use_ollama=False))
+    assert used_ollama is False
+    assert "internship" not in summary.lower()
+    assert "project" not in summary.lower()
+
+    # 6. API security & validation: bad profile value -> 422, broken PDF -> 400, bad Host -> 400, same URL manual jobs stay distinct
+    db_file = tmp_path / "audit.db"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    init_db(db_file)
+    with TestClient(main.app) as client:
+        # Invalid max_years_required rejected before corrupting profile.yaml
+        r = client.put("/api/profile", json={"preferences": {"max_years_required": "abc"}})
+        assert r.status_code == 422
+
+        # Broken PDF returns 400, not 500
+        r = client.post("/api/profile/import-pdf", files={"file": ("broken.pdf", b"not a valid pdf", "application/pdf")})
+        assert r.status_code == 400
+
+        # Untrusted Host header blocked by TrustedHostMiddleware
+        r = client.get("/api/health", headers={"host": "evil.example.com"})
+        assert r.status_code == 400
+
+        # Multiple manual jobs sharing one portal URL must NOT overwrite each other
+        for title in ["QA Intern", "Backend Intern", "Data Intern", "Cyber Intern"]:
+            r = client.post(
+                "/api/jobs/manual",
+                json={"title": title, "company": "Acme", "location": "Hyderabad, India", "url": "https://careers.acme.com/apply"},
+            )
+            assert r.status_code == 200
+        r = client.get("/api/jobs")
+        assert len(r.json()["jobs"]) == 4
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

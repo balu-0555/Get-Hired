@@ -44,9 +44,20 @@ async def generate_tailored_summary(
     role_name = headline or job.get("title", "Software Engineer")
     skills_str = ", ".join(matched[:6]) if matched else ", ".join(flatten_skills(profile)[:6])
 
+    has_exp = bool(profile.get("experience"))
+    has_proj = bool(profile.get("projects"))
+    if has_exp and has_proj:
+        bg_clause = "Brings internship and project experience building, testing, and troubleshooting practical software systems."
+    elif has_exp:
+        bg_clause = "Brings hands-on internship experience building and troubleshooting practical software systems."
+    elif has_proj:
+        bg_clause = "Brings hands-on project experience building, testing, and troubleshooting practical software systems."
+    else:
+        bg_clause = "Brings strong academic foundations and readiness to contribute and learn quickly."
+
     fallback = (
         f"{degree} targeting the {role_name} role with hands-on skills in {skills_str}. "
-        f"Brings internship and project experience building, testing, and troubleshooting practical software systems."
+        f"{bg_clause}"
     )
 
     if not use_ollama:

@@ -686,6 +686,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById(id).addEventListener("change", loadJobs);
   });
   document.getElementById("fetch-query").addEventListener("input", updatePortalLinks);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeManualModal();
+      closeJdModal();
+      closeTailorModal();
+    }
+  });
   updatePortalLinks();
 
   await loadHealth();

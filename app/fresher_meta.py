@@ -9,8 +9,20 @@ from typing import Any
 PASSOUT_RE = re.compile(r"\b(202[3-9])\s*(?:batch|pass[\s-]?outs?|graduates?|graduating)?\b", re.IGNORECASE)
 PASSOUT_CONTEXT_RE = re.compile(r"\b(?:batch|pass[\s-]?out|graduat|final\s+year|class\s+of|eligible\s+years?)\b", re.IGNORECASE)
 
-CGPA_RE = re.compile(r"\b(?:cgpa|gpa)\s*(?:of\s*|>=|≥|:|above|min(?:imum)?\.?\s*)?\s*([5-9](?:\.\d{1,2})?)\b", re.IGNORECASE)
-PCT_RE = re.compile(r"\b([5-9]\d)\s*%\s*(?:and\s+above|or\s+above|throughout|aggregate|minimum|in\s+b\.?tech|in\s+graduation)?\b", re.IGNORECASE)
+CGPA_RE = re.compile(
+    r"(?:\b(?:cgpa|gpa)\s*(?:of\s*|>=|≥|:|above|min(?:imum)?\.?\s*)?\s*([5-9](?:\.\d{1,2})?)\b"
+    r"|\bmin(?:imum)?\.?\s*([5-9](?:\.\d{1,2})?)\s*(?:cgpa|gpa)\b)",
+    re.IGNORECASE,
+)
+# Only treat percentages as academic cutoffs when academic context is present (never "99% uptime"!)
+ACADEMIC_PCT_RE = re.compile(
+    r"\b([5-9]\d)\s*%\s*(?:and\s+above|or\s+above|throughout|aggregate|minimum|in\s+b\.?tech|in\s+graduation|in\s+10th|in\s+12th|marks)\b",
+    re.IGNORECASE,
+)
+ACADEMIC_CONTEXT_RE = re.compile(
+    r"\b(?:aggregate|throughout|marks|score|cgpa|gpa|percentage|graduation|degree|b\.?tech|academics?|10th|12th)\b",
+    re.IGNORECASE,
+)
 
 BRANCH_PATTERNS: dict[str, str] = {
     "CSE": r"\b(?:cse|computer\s+science)\b",
@@ -22,7 +34,7 @@ BRANCH_PATTERNS: dict[str, str] = {
 }
 
 BOND_RE = re.compile(
-    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+)?(?:service\s+(?:bond|agreement)|employment\s+bond|training\s+bond|bond\s+of\s+\d+\s*(?:years?|yrs?|months?)|mandatory\s+bond)\b[^.!?\n]{0,40})",
+    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond|(?:service|employment|training|mandatory)\s+(?:bond|agreement)|bond\s+of\s+\d+\s*(?:years?|yrs?|months?))\b[^.!?\n]{0,40})",
     re.IGNORECASE,
 )
 
@@ -32,12 +44,16 @@ COMP_PATTERNS = [
 ]
 
 SCAM_RULES: list[tuple[str, str]] = [
-    ("Registration fee", r"\b(?:registration|enrollment|onboarding|processing|application)\s+fees?\b"),
+    ("Registration fee", r"\b(?:registration|enrollment|onboarding|application)\s+fees?\b(?!\s+processing\s+module)"),
     ("Security deposit", r"\b(?:security|refundable)\s+deposit\b"),
     ("Pay for training", r"\b(?:pay|paid|charge)\s+(?:for\s+)?(?:the\s+)?(?:training|internship|course|certificate)\b|\btraining\s+cum\s+placement\s+fee\b"),
     ("Upfront payment", r"\b(?:upfront\s+payment|pay\s+before\s+joining|fee\s+applicable)\b"),
     ("WhatsApp/Telegram-only", r"\b(?:whatsapp|telegram)\s+(?:only|number\s+only|to\s+apply|me\s+at)\b"),
 ]
+
+# Sentences describing engineering product modules or fee software should not be flagged as scams
+NON_SCAM_CONTEXT_RE = re.compile(r"\b(?:module|service|system|pipeline|api|backend|feature|gateway|webhook|integration)\b", re.IGNORECASE)
+NEGATED_SCAM_PREFIX_RE = re.compile(r"\b(?:no|zero|free|without|never|do\s+not|don'?t|not\s+ask|not\s+charge|not\s+require|we\s+do\s+not)\b", re.IGNORECASE)
 
 
 def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
@@ -52,15 +68,19 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
                 if y not in years:
                     years.append(y)
 
-    # CGPA / percentage cutoff
+    # CGPA / percentage cutoff (never match "99% uptime"!)
     cgpa_cutoff = ""
     cm = CGPA_RE.search(text)
     if cm:
-        cgpa_cutoff = f"CGPA ≥ {cm.group(1)}"
+        val = cm.group(1) or cm.group(2)
+        cgpa_cutoff = f"CGPA ≥ {val}"
     else:
-        pm = PCT_RE.search(text)
-        if pm and int(pm.group(1)) >= 50:
-            cgpa_cutoff = f"{pm.group(1)}%+"
+        for chunk in re.split(r"[\n\r.!?;]+", text):
+            if ACADEMIC_CONTEXT_RE.search(chunk) and "uptime" not in chunk.lower() and "sla" not in chunk.lower():
+                pm = ACADEMIC_PCT_RE.search(chunk)
+                if pm and int(pm.group(1)) >= 50:
+                    cgpa_cutoff = f"{pm.group(1)}%+"
+                    break
 
     # Branches
     branches = [label for label, pat in BRANCH_PATTERNS.items() if re.search(pat, low)]
@@ -90,17 +110,20 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
                 compensation = val[:60]
                 break
 
-    # Likely scam flags
+    # Likely scam flags (skip negated phrases like "We do not ask for any security deposit" and product modules)
     scam_flags: list[dict[str, str]] = []
     for label, pat in SCAM_RULES:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            # Skip negated fee mentions like "no registration fee"
-            start = max(0, m.start() - 16)
-            prefix = text[start : m.start()].lower()
-            if re.search(r"\b(?:no|zero|free|without|never)\b", prefix):
+        for chunk in re.split(r"[\n\r.!?;]+", text):
+            m = re.search(pat, chunk, re.IGNORECASE)
+            if not m:
+                continue
+            prefix = chunk[max(0, m.start() - 45) : m.start()].lower()
+            if NEGATED_SCAM_PREFIX_RE.search(prefix):
+                continue
+            if label == "Registration fee" and NON_SCAM_CONTEXT_RE.search(chunk):
                 continue
             scam_flags.append({"flag": label, "snippet": m.group(0).strip()})
+            break
 
     return {
         "passout_years": sorted(years),

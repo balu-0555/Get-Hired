@@ -186,14 +186,15 @@ REGION_LOCK_PATTERNS = [
 ]
 
 NEGATED_VISA_PATTERNS = [
-    r"\bno\s+visa\s+sponsorship\b",
-    r"\bwithout\s+visa\s+sponsorship\b",
-    r"\bnot\s+(?:able\s+to\s+|offering\s+|providing\s+)?(?:sponsor(?:ing)?|visa\s+sponsorship)\b",
-    r"\b(?:do|does|will|can)\s*not\s+(?:offer|provide|sponsor)\b.{0,25}\b(?:visa|sponsorship)\b",
-    r"\bwon'?t\s+(?:offer|provide|sponsor)\b.{0,25}\b(?:visa|sponsorship)\b",
-    r"\bunable\s+to\s+sponsor\b",
-    r"\bcannot\s+sponsor\b",
+    r"\bno\s+(?:visa\s+sponsorship|relocation(?:\s+assistance|\s+support|\s+package)?)\b",
+    r"\bwithout\s+(?:visa\s+sponsorship|relocation(?:\s+assistance|\s+support)?)\b",
+    r"\bnot\s+(?:able\s+to\s+|offering\s+|providing\s+)?(?:sponsor(?:ing)?|visa\s+sponsorship|relocation(?:\s+assistance|\s+support)?)\b",
+    r"\b(?:do|does|will|can)\s*not\s+(?:offer|provide|sponsor)\b.{0,30}\b(?:visa|sponsorship|relocation)\b",
+    r"\bwon'?t\s+(?:offer|provide|sponsor)\b.{0,30}\b(?:visa|sponsorship|relocation)\b",
+    r"\bunable\s+to\s+(?:offer|provide|sponsor)\b.{0,25}\b(?:visa|sponsorship|relocation)\b",
+    r"\bcannot\s+(?:offer|provide|sponsor)\b.{0,25}\b(?:visa|sponsorship|relocation)\b",
     r"\bsponsorship\s+(?:is\s+)?not\s+(?:available|offered|provided)\b",
+    r"\brelocation\s+(?:assistance|support|package)?\s*(?:is\s+)?not\s+(?:available|offered|provided)\b",
 ]
 
 VISA_PATTERNS = [
@@ -216,7 +217,13 @@ FRESHER_TITLE_PATTERNS = [
     r"\btrainee\b", r"\bapprentice\b", r"\bassociate\b", r"\bcampus\b",
 ]
 
-# Match candidate experience requirements cleanly (including end-of-line & punctuation),
+WORD_NUMS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+
+# Match candidate experience requirements cleanly (including end-of-line, punctuation,
+# word numbers like "Three years of experience", and "2+ years in Python"),
 # while ignoring company-history phrases like "12 years of history" or "20 years in business".
 YEARS_PATTERNS = [
     re.compile(
@@ -229,6 +236,14 @@ YEARS_PATTERNS = [
     ),
     re.compile(
         r"\b(\d{1,2})\s*(?:\+|to\s*\d{1,2}|[-–]\s*\d{1,2})?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:hands[\s-]on\s+|relevant\s+|work\s+|industry\s+|professional\s+|prior\s+|software\s+|practical\s+)?(?:experience|exp)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(\d{1,2})\+\s*(?:years?|yrs?)\s+(?:in|with|using|building|developing|working)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(one|two|three|four|five|six|seven|eight|nine|ten)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|industry\s+|professional\s+|prior\s+)?(?:experience|exp|in\s+|with\s+)\b",
         re.IGNORECASE,
     ),
 ]
@@ -252,8 +267,9 @@ def extract_years_required(text: str) -> int | None:
             continue
         for pat in YEARS_PATTERNS:
             for m in pat.finditer(c):
-                yrs = int(m.group(1))
-                if 0 < yrs <= 15:
+                raw_val = m.group(1).lower()
+                yrs = WORD_NUMS.get(raw_val) if raw_val in WORD_NUMS else int(raw_val)
+                if yrs is not None and 0 < yrs <= 15:
                     matches.append(yrs)
     return min(matches) if matches else None
 
