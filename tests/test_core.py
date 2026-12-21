@@ -1,0 +1,289 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app import config, main
+from app.db import init_db
+from app.eligibility import (
+    TAG_CLEARANCE_LOCKED,
+    TAG_INDIA_LOCATION,
+    TAG_INDIA_REMOTE,
+    TAG_LANGUAGE_MISMATCH,
+    TAG_REGION_LOCKED,
+    TAG_VISA_SPONSORSHIP,
+    TAG_WORLDWIDE_REMOTE,
+    evaluate_eligibility,
+)
+from app.matcher import compute_skill_gaps, match_job_to_profile
+from app.profile import load_profile
+from app.resume_pdf import generate_tailored_pdf
+
+
+def _prefs() -> dict:
+    return {
+        "experience_level": "fresher",
+        "max_years_required": 2,
+        "home_country": "India",
+        "preferred_cities": ["Bengaluru", "Hyderabad", "Pune"],
+        "include_india_remote": True,
+        "include_worldwide_remote": True,
+        "include_visa_sponsorship": True,
+    }
+
+
+def test_eligibility_india_location_fresher():
+    res = evaluate_eligibility(
+        {
+            "title": "Software Engineer Intern",
+            "location": "Bengaluru, India",
+            "description": "Freshers welcome. Build APIs with Python and SQL.",
+            "remote_flag": False,
+            "visa_flag": False,
+        },
+        _prefs(),
+    )
+    assert res["eligibility_tag"] == TAG_INDIA_LOCATION
+    assert res["seniority_tag"] == "fresher"
+    assert res["is_eligible"] is True
+
+
+def test_eligibility_india_remote():
+    res = evaluate_eligibility(
+        {
+            "title": "Junior Python Developer",
+            "location": "Remote - India",
+            "description": "0-1 years experience in FastAPI.",
+            "remote_flag": True,
+            "visa_flag": False,
+        },
+        _prefs(),
+    )
+    assert res["eligibility_tag"] == TAG_INDIA_REMOTE
+    assert res["is_eligible"] is True
+
+
+def test_eligibility_worldwide_remote():
+    res = evaluate_eligibility(
+        {
+            "title": "Graduate Backend Engineer",
+            "location": "Worldwide",
+            "description": "Work from anywhere. Python and PostgreSQL.",
+            "remote_flag": True,
+            "visa_flag": False,
+        },
+        _prefs(),
+    )
+    assert res["eligibility_tag"] == TAG_WORLDWIDE_REMOTE
+    assert res["is_eligible"] is True
+
+
+def test_eligibility_visa_sponsorship():
+    res = evaluate_eligibility(
+        {
+            "title": "Junior Developer",
+            "location": "Berlin, Germany",
+            "description": "Visa sponsorship and relocation support provided.",
+            "remote_flag": False,
+            "visa_flag": True,
+        },
+        _prefs(),
+    )
+    assert res["eligibility_tag"] == TAG_VISA_SPONSORSHIP
+    assert res["is_eligible"] is True
+
+
+def test_eligibility_region_locked_and_senior_rejected():
+    res = evaluate_eligibility(
+        {
+            "title": "Senior Backend Engineer",
+            "location": "Remote - US Only",
+            "description": "Must be located in the US. 6+ years of experience required.",
+            "remote_flag": True,
+            "visa_flag": False,
+        },
+        _prefs(),
+    )
+    assert res["eligibility_tag"] == TAG_REGION_LOCKED
+    assert res["seniority_tag"] == "senior"
+    assert res["is_eligible"] is False
+
+
+def test_eligibility_language_mismatch_filtered():
+    # French posting
+    res_fr = evaluate_eligibility(
+        {
+            "title": "Développeur Python Junior (H/F)",
+            "location": "Remote",
+            "description": "Nous recherchons un développeur pour rejoindre notre équipe. Vos missions: Python, SQL.",
+            "remote_flag": True,
+        },
+        _prefs(),
+    )
+    assert res_fr["eligibility_tag"] == TAG_LANGUAGE_MISMATCH
+    assert res_fr["is_eligible"] is False
+
+    # Regional language required in South India
+    res_ta = evaluate_eligibility(
+        {
+            "title": "QA Engineer",
+            "location": "Chennai, India",
+            "description": "Fluent in Tamil required for client calls. Playwright testing.",
+            "remote_flag": False,
+        },
+        _prefs(),
+    )
+    assert res_ta["eligibility_tag"] == TAG_LANGUAGE_MISMATCH
+    assert res_ta["is_eligible"] is False
+
+    # Sparse 2-skill JD should not falsely claim 100% match
+    profile = load_profile()
+    sparse = match_job_to_profile({"title": "Python Intern", "description": "Use Python and SQL."}, profile)
+    assert sparse["match_score"] < 80.0
+
+
+def test_auterion_clearance_and_embedded_regression():
+    from app.sources.base import strip_html
+
+    # Double-escaped HTML should be fully stripped
+    assert strip_html("&lt;p&gt;Hello &lt;b&gt;World&lt;/b&gt;&lt;/p&gt;") == "Hello World"
+
+    job = {
+        "title": "Forward Deployed Engineer",
+        "location": "Munich",
+        "description": (
+            "Build software in modern C++ and Python on Linux and Docker. "
+            "Get systems working end to end. UART, CAN, I2C, SPI, PX4, MAVLink. "
+            "Eligibility for German security clearance (Sicherheitsüberprüfung)."
+        ),
+        "remote_flag": False,
+        "visa_flag": False,
+    }
+    elig = evaluate_eligibility(job, _prefs())
+    assert elig["eligibility_tag"] == TAG_CLEARANCE_LOCKED
+    assert elig["is_eligible"] is False
+
+    profile = load_profile()
+    m = match_job_to_profile(job, profile)
+    assert "End-to-End Testing" not in m["matched_skills"]
+    assert "C++" in m["missing_skills"]
+    assert "UART" in m["missing_skills"]
+    assert m["match_score"] < 55.0
+
+
+def test_matcher_and_skill_gaps():
+    profile = load_profile()
+    job1 = {
+        "title": "Junior QA Automation Engineer",
+        "description": "We use Playwright, TypeScript, Pytest, Docker, Kubernetes, and AWS.",
+    }
+    job2 = {
+        "title": "QA Intern",
+        "description": "Looking for Playwright, SQL, Redis, and Kubernetes familiarity.",
+    }
+    m1 = match_job_to_profile(job1, profile)
+    m2 = match_job_to_profile(job2, profile)
+    assert m1["best_track_id"] == "qa"
+    assert "Playwright" in m1["matched_skills"]
+    assert "Kubernetes" in m1["missing_skills"]
+    assert m1["match_score"] > 0
+
+    gaps = compute_skill_gaps([{**job1, **m1}, {**job2, **m2}])
+    assert gaps[0]["skill"] == "Kubernetes"
+    assert gaps[0]["count"] == 2
+
+
+def test_pdf_generation(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("app.resume_pdf.EXPORTS_DIR", tmp_path)
+    profile = load_profile()
+    job = {
+        "id": 99,
+        "title": "Python Backend Intern",
+        "company": "Acme Corp",
+        "best_track_id": "backend",
+        "matched_skills": ["Python", "FastAPI", "SQL"],
+    }
+    pdf_path = generate_tailored_pdf(job, profile, track_id="backend")
+    assert pdf_path.exists()
+    assert pdf_path.read_bytes().startswith(b"%PDF")
+
+
+def test_api_end_to_end(tmp_path: Path, monkeypatch):
+    db_file = tmp_path / "test.db"
+    exports_dir = tmp_path / "exports"
+    exports_dir.mkdir()
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    monkeypatch.setattr("app.resume_pdf.EXPORTS_DIR", exports_dir)
+    init_db(db_file)
+
+    with TestClient(main.app) as client:
+        # Health
+        r = client.get("/api/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+
+        # Add manual job
+        r = client.post(
+            "/api/jobs/manual",
+            json={
+                "title": "Python Backend Intern",
+                "company": "TestLabs",
+                "location": "Remote - India",
+                "url": "https://example.com/job/1",
+                "description": "FastAPI, Python, SQL, Redis, Docker, Kubernetes. Freshers can apply.",
+                "remote_flag": True,
+                "visa_flag": False,
+            },
+        )
+        assert r.status_code == 200
+        job = r.json()
+        assert job["is_eligible"] is True
+        assert job["eligibility_tag"] == TAG_INDIA_REMOTE
+        job_id = job["id"]
+
+        # List eligible
+        r = client.get("/api/jobs?eligible_only=true")
+        assert r.status_code == 200
+        assert len(r.json()["jobs"]) == 1
+
+        # Skill gaps
+        r = client.get("/api/skill-gaps?eligible_only=true")
+        assert r.status_code == 200
+        gap_names = [g["skill"] for g in r.json()["skill_gaps"]]
+        assert "Kubernetes" in gap_names
+        assert "Redis" in gap_names
+
+        # Tailor PDF + cover note (deterministic) with user-confirmed extra skills (without mutating real profile)
+        r = client.post(
+            f"/api/jobs/{job_id}/tailor",
+            json={
+                "track_id": "qa",
+                "use_ollama": False,
+                "extra_skills": ["Redis", "Pivot Tables"],
+                "persist_extra_skills": False,
+            },
+        )
+        assert r.status_code == 200
+        tailor = r.json()
+        assert tailor["used_ollama"] is False
+        assert "TestLabs" in tailor["cover_note"]
+        assert "Redis" in tailor["extra_skills_added"]
+        assert "Pivot Tables" in tailor["cover_note"]
+
+        # Download generated PDF
+        r = client.get(tailor["download_url"])
+        assert r.status_code == 200
+        assert r.content.startswith(b"%PDF")
+
+        # Update status to applied
+        r = client.patch(f"/api/jobs/{job_id}", json={"status": "applied", "notes": "Submitted!"})
+        assert r.status_code == 200
+        assert r.json()["status"] == "applied"
+        assert r.json()["applied_at"]
+
+        # Delete job
+        r = client.delete(f"/api/jobs/{job_id}")
+        assert r.status_code == 200
+        assert r.json()["deleted"] is True

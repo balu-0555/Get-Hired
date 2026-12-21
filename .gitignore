@@ -1,0 +1,21 @@
+# Virtual environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local data & generated outputs (keep example profile only)
+data/get_hired.db
+data/profile.yaml
+data/exports/
+*.pdf
+
+# Environment & secrets
+.env
+.env.local
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,476 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.config import STATIC_DIR, ensure_dirs
+from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
+from app.eligibility import ELIGIBILITY_LABELS, evaluate_eligibility
+from app.matcher import compute_skill_gaps, match_job_to_profile
+from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
+from app.profile import flatten_skills, load_profile, save_profile
+from app.resume_pdf import build_tailoring_draft, generate_tailored_pdf
+from app.sources.arbeitnow import fetch_arbeitnow
+from app.sources.ats import fetch_greenhouse
+from app.sources.base import normalize_posting
+from app.sources.himalayas import fetch_himalayas
+from app.sources.jobicy import fetch_jobicy
+from app.sources.jobspy_source import fetch_jobspy
+from app.sources.remoteok import fetch_remoteok
+from app.sources.remotive import fetch_remotive
+
+VALID_STATUSES = {"new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"}
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_dirs()
+    init_db()
+    load_profile()
+    yield
+
+
+app = FastAPI(title="Get-Hired", version="0.1.0", lifespan=lifespan)
+
+
+class FetchRequest(BaseModel):
+    query: str = ""
+    sources: list[str] = Field(
+        default_factory=lambda: ["remotive", "arbeitnow", "remoteok", "jobicy", "himalayas", "greenhouse"]
+    )
+    limit_per_source: int = Field(default=25, ge=5, le=80)
+
+
+class ManualJobRequest(BaseModel):
+    title: str
+    company: str
+    location: str = "Remote"
+    url: str = ""
+    description: str = ""
+    remote_flag: bool = True
+    visa_flag: bool = False
+    salary: str = ""
+
+
+class JobUpdateRequest(BaseModel):
+    status: str | None = None
+    notes: str | None = None
+
+
+class TailorDraftRequest(BaseModel):
+    track_id: str = ""
+    use_ollama: bool = True
+    extra_skills: list[str] = Field(default_factory=list)
+
+
+class TailorRequest(BaseModel):
+    track_id: str = ""
+    use_ollama: bool = True
+    model: str = ""
+    extra_skills: list[str] = Field(default_factory=list)
+    persist_extra_skills: bool = False
+    overrides: dict[str, Any] | None = None
+
+
+def _enrich_and_save_jobs(raw_jobs: list[dict[str, Any]], profile: dict[str, Any]) -> dict[str, int]:
+    prefs = profile.get("preferences") or {}
+    inserted = 0
+    updated = 0
+    with get_conn() as conn:
+        for raw in raw_jobs:
+            elig = evaluate_eligibility(raw, prefs)
+            match = match_job_to_profile(raw, profile)
+            merged = {**raw, **elig, **match}
+            _job_id, is_new = upsert_job(conn, merged)
+            if is_new:
+                inserted += 1
+            else:
+                updated += 1
+    return {"inserted": inserted, "updated": updated, "total": len(raw_jobs)}
+
+
+def _rescore_all_jobs(profile: dict[str, Any]) -> int:
+    prefs = profile.get("preferences") or {}
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM jobs").fetchall()
+        count = 0
+        for row in rows:
+            job = row_to_job(row)
+            elig = evaluate_eligibility(job, prefs)
+            match = match_job_to_profile(job, profile)
+            merged = {**job, **elig, **match}
+            upsert_job(conn, merged)
+            count += 1
+    return count
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    ollama = await check_ollama()
+    return {"status": "ok", "ollama": ollama}
+
+
+@app.get("/api/stats")
+def get_stats() -> dict[str, Any]:
+    with get_conn() as conn:
+        total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        eligible = conn.execute("SELECT COUNT(*) FROM jobs WHERE is_eligible = 1").fetchone()[0]
+        status_rows = conn.execute(
+            "SELECT status, COUNT(*) as cnt FROM jobs GROUP BY status"
+        ).fetchall()
+        elig_rows = conn.execute(
+            "SELECT eligibility_tag, COUNT(*) as cnt FROM jobs GROUP BY eligibility_tag"
+        ).fetchall()
+        track_rows = conn.execute(
+            "SELECT best_track_name, COUNT(*) as cnt FROM jobs WHERE is_eligible = 1 GROUP BY best_track_name"
+        ).fetchall()
+
+    return {
+        "total_jobs": total,
+        "eligible_jobs": eligible,
+        "by_status": {r["status"]: r["cnt"] for r in status_rows},
+        "by_eligibility": {r["eligibility_tag"]: r["cnt"] for r in elig_rows},
+        "by_track": {r["best_track_name"] or "General": r["cnt"] for r in track_rows},
+        "eligibility_labels": ELIGIBILITY_LABELS,
+    }
+
+
+@app.get("/api/profile")
+def api_get_profile() -> dict[str, Any]:
+    profile = load_profile()
+    return {"profile": profile, "flat_skills": flatten_skills(profile)}
+
+
+@app.put("/api/profile")
+def api_save_profile(payload: dict[str, Any]) -> dict[str, Any]:
+    saved = save_profile(payload)
+    rescored = _rescore_all_jobs(saved)
+    return {"profile": saved, "flat_skills": flatten_skills(saved), "rescored_jobs": rescored}
+
+
+@app.post("/api/jobs/fetch")
+async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
+    profile = load_profile()
+    raw_jobs: list[dict[str, Any]] = []
+    source_results: dict[str, Any] = {}
+
+    fetchers = {
+        "remotive": fetch_remotive,
+        "arbeitnow": fetch_arbeitnow,
+        "remoteok": fetch_remoteok,
+        "jobicy": fetch_jobicy,
+        "himalayas": fetch_himalayas,
+        "greenhouse": fetch_greenhouse,
+        "jobspy": fetch_jobspy,
+    }
+
+    for src in req.sources:
+        fn = fetchers.get(src)
+        if not fn:
+            continue
+        try:
+            items = await fn(query=req.query, limit=req.limit_per_source)
+            raw_jobs.extend(items)
+            source_results[src] = {"fetched": len(items), "error": None}
+        except Exception as exc:
+            source_results[src] = {"fetched": 0, "error": str(exc)}
+
+    summary = _enrich_and_save_jobs(raw_jobs, profile)
+    return {"summary": summary, "sources": source_results}
+
+
+@app.post("/api/jobs/manual")
+def api_add_manual_job(req: ManualJobRequest) -> dict[str, Any]:
+    profile = load_profile()
+    unique_key = req.url.strip() or f"{req.company}:{req.title}:{req.location}"
+    raw = normalize_posting(
+        source="manual",
+        unique_key=unique_key,
+        title=req.title,
+        company=req.company,
+        location=req.location,
+        url=req.url,
+        description=req.description,
+        remote_flag=req.remote_flag,
+        visa_flag=req.visa_flag,
+        salary=req.salary,
+    )
+    elig = evaluate_eligibility(raw, profile.get("preferences") or {})
+    match = match_job_to_profile(raw, profile)
+    merged = {**raw, **elig, **match, "status": "saved"}
+    with get_conn() as conn:
+        job_id, _ = upsert_job(conn, merged)
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return row_to_job(row)
+
+
+@app.get("/api/jobs")
+def api_list_jobs(
+    eligible_only: bool = Query(default=False),
+    eligibility_tag: str = Query(default=""),
+    seniority_tag: str = Query(default=""),
+    track_id: str = Query(default=""),
+    status: str = Query(default=""),
+    q: str = Query(default=""),
+    sort: str = Query(default="match_score"),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if eligible_only:
+        clauses.append("is_eligible = 1")
+    if eligibility_tag:
+        clauses.append("eligibility_tag = ?")
+        params.append(eligibility_tag)
+    if seniority_tag:
+        clauses.append("seniority_tag = ?")
+        params.append(seniority_tag)
+    if track_id:
+        clauses.append("best_track_id = ?")
+        params.append(track_id)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        clauses.append("(title LIKE ? OR company LIKE ? OR location LIKE ? OR description LIKE ?)")
+        params.extend([like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    order_map = {
+        "match_score": "match_score DESC, id DESC",
+        "newest": "id DESC",
+        "company": "company ASC, match_score DESC",
+    }
+    order_sql = order_map.get(sort, "match_score DESC, id DESC")
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM jobs {where_sql} ORDER BY {order_sql} LIMIT ?",
+            [*params, limit],
+        ).fetchall()
+
+    return {"jobs": [row_to_job(r) for r in rows]}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_get_job(job_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        tailored = conn.execute(
+            "SELECT * FROM tailored_outputs WHERE job_id = ? ORDER BY id DESC",
+            (job_id,),
+        ).fetchall()
+    return {"job": row_to_job(row), "tailored_outputs": [dict(t) for t in tailored]}
+
+
+@app.patch("/api/jobs/{job_id}")
+def api_update_job(job_id: int, req: JobUpdateRequest) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+
+        updates: list[str] = ["updated_at = ?"]
+        params: list[Any] = [utc_now()]
+
+        if req.status is not None:
+            if req.status not in VALID_STATUSES:
+                raise HTTPException(status_code=400, detail=f"Invalid status: {req.status}")
+            updates.append("status = ?")
+            params.append(req.status)
+            if req.status == "applied" and not row["applied_at"]:
+                updates.append("applied_at = ?")
+                params.append(utc_now())
+
+        if req.notes is not None:
+            updates.append("notes = ?")
+            params.append(req.notes)
+
+        params.append(job_id)
+        conn.execute(f"UPDATE jobs SET {', '.join(updates)} WHERE id = ?", params)
+        updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    return row_to_job(updated)
+
+
+@app.delete("/api/jobs/{job_id}")
+def api_delete_job(job_id: int) -> dict[str, bool]:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Job not found")
+    return {"deleted": True}
+
+
+@app.post("/api/jobs/{job_id}/tailor-draft")
+async def api_tailor_draft(job_id: int, req: TailorDraftRequest) -> dict[str, Any]:
+    profile = load_profile()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        job = row_to_job(row)
+
+    draft = build_tailoring_draft(job, profile, track_id=req.track_id, extra_skills=req.extra_skills)
+    summary, used_ollama = await generate_tailored_summary(
+        job,
+        profile,
+        headline=draft["headline"],
+        extra_skills=req.extra_skills,
+        use_ollama=req.use_ollama,
+    )
+    draft["summary"] = summary
+    draft["summary_used_ollama"] = used_ollama
+
+    exp_options = [
+        {"index": i, "label": f"{e.get('role', '')} — {e.get('company', '')} ({e.get('duration', '')})"}
+        for i, e in enumerate(profile.get("experience") or [])
+    ]
+    proj_options = [
+        {"index": i, "label": f"{p.get('name', '')}"}
+        for i, p in enumerate(profile.get("projects") or [])
+    ]
+    cert_options = [
+        {"index": i, "label": str(c.get("name", "")) if isinstance(c, dict) else str(c)}
+        for i, c in enumerate(profile.get("certifications") or [])
+    ]
+
+    return {
+        "draft": draft,
+        "options": {
+            "experience": exp_options,
+            "projects": proj_options,
+            "certifications": cert_options,
+        },
+        "missing_skills": job.get("missing_skills") or [],
+    }
+
+
+@app.post("/api/jobs/{job_id}/tailor")
+async def api_tailor_job(job_id: int, req: TailorRequest) -> dict[str, Any]:
+    profile = load_profile()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        job = row_to_job(row)
+
+    cleaned_extra: list[str] = []
+    seen_extra: set[str] = set()
+    for skill in req.extra_skills:
+        s = str(skill).strip()
+        if s and s.lower() not in seen_extra:
+            cleaned_extra.append(s)
+            seen_extra.add(s.lower())
+
+    # Optionally save newly confirmed skills into the Master Profile so future jobs match them
+    saved_to_profile: list[str] = []
+    if cleaned_extra and req.persist_extra_skills:
+        existing_low = {s.lower() for s in flatten_skills(profile)}
+        skills_block = profile.setdefault("skills", {})
+        extra_group = skills_block.setdefault("confirmed_extra", [])
+        for s in cleaned_extra:
+            if s.lower() not in existing_low:
+                extra_group.append(s)
+                saved_to_profile.append(s)
+                existing_low.add(s.lower())
+        if saved_to_profile:
+            profile = save_profile(profile)
+            _rescore_all_jobs(profile)
+
+    track_id = req.track_id or job.get("best_track_id", "")
+    pdf_path = generate_tailored_pdf(
+        job,
+        profile,
+        track_id=track_id,
+        extra_skills=cleaned_extra,
+        overrides=req.overrides,
+    )
+
+    cover_note, used_ollama = await generate_cover_note(
+        job,
+        profile,
+        track_id=track_id,
+        model=req.model,
+        use_ollama=req.use_ollama,
+        extra_skills=cleaned_extra,
+    )
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO tailored_outputs (job_id, track_id, pdf_path, cover_note, used_ollama, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (job_id, track_id, str(pdf_path), cover_note, int(used_ollama), utc_now()),
+        )
+        out_id = int(cur.lastrowid)
+
+    return {
+        "id": out_id,
+        "job_id": job_id,
+        "track_id": track_id,
+        "pdf_filename": pdf_path.name,
+        "download_url": f"/api/tailored/{out_id}/pdf",
+        "cover_note": cover_note,
+        "used_ollama": used_ollama,
+        "extra_skills_added": cleaned_extra,
+        "saved_to_profile": saved_to_profile,
+    }
+
+
+@app.get("/api/tailored/{output_id}/pdf")
+def api_download_pdf(output_id: int) -> FileResponse:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM tailored_outputs WHERE id = ?",
+            (output_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Tailored output not found")
+    path = Path(row["pdf_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="PDF file missing on disk")
+    return FileResponse(path, media_type="application/pdf", filename=path.name)
+
+
+@app.get("/api/skill-gaps")
+def api_skill_gaps(
+    eligible_only: bool = Query(default=True),
+    track_id: str = Query(default=""),
+    limit: int = Query(default=20, ge=5, le=50),
+) -> dict[str, Any]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if eligible_only:
+        clauses.append("is_eligible = 1")
+    if track_id:
+        clauses.append("best_track_id = ?")
+        params.append(track_id)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+    with get_conn() as conn:
+        rows = conn.execute(f"SELECT * FROM jobs {where_sql}", params).fetchall()
+    jobs = [row_to_job(r) for r in rows]
+    return {
+        "jobs_analyzed": len(jobs),
+        "skill_gaps": compute_skill_gaps(jobs, top_n=limit),
+    }
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")

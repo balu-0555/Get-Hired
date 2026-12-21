@@ -1,0 +1,178 @@
+identity:
+  full_name: Your Name
+  email: you@example.com
+  phone: +91 98765 43210
+  location: Bengaluru, India
+  linkedin: https://linkedin.com/in/your-handle
+  github: https://github.com/your-handle
+  portfolio: ''
+  summary: Computer Science fresher passionate about building practical software,
+    APIs, and data-driven tools. Strong fundamentals in Python, JavaScript, SQL, and
+    Git.
+preferences:
+  experience_level: fresher
+  max_years_required: 1
+  home_country: India
+  preferred_cities:
+  - Bengaluru
+  - Hyderabad
+  - Pune
+  - Chennai
+  - Mumbai
+  - Noida
+  - Gurugram
+  - Delhi
+  include_india_remote: true
+  include_worldwide_remote: true
+  include_visa_sponsorship: true
+skills:
+  languages:
+  - Python
+  - JavaScript
+  - TypeScript
+  - SQL
+  - HTML
+  - CSS
+  frameworks:
+  - FastAPI
+  - React
+  - Node.js
+  - Express
+  - Flask
+  databases_and_tools:
+  - SQLite
+  - PostgreSQL
+  - Git
+  - GitHub
+  - REST API
+  - Linux
+  - Docker
+  data_and_ai:
+  - Pandas
+  - NumPy
+  - Machine Learning
+  - NLP
+  - Prompt Engineering
+  fundamentals:
+  - Data Structures
+  - Algorithms
+  - OOP
+  - DBMS
+  - Computer Networks
+role_tracks:
+- id: backend
+  name: Backend / Python Developer
+  title_keywords:
+  - backend
+  - python
+  - api
+  - fastapi
+  - django
+  - flask
+  - software engineer
+  - sde
+  - intern
+  - graduate
+  core_skills:
+  - Python
+  - FastAPI
+  - SQL
+  - REST API
+  - Git
+  - PostgreSQL
+  - Docker
+  - Data Structures
+  - OOP
+  summary_angle: Fresher focused on reliable backend APIs, clean database design,
+    and Python automation.
+- id: fullstack
+  name: Full-Stack / Web Developer
+  title_keywords:
+  - full stack
+  - fullstack
+  - full-stack
+  - frontend
+  - web developer
+  - react
+  - node
+  - javascript
+  - typescript
+  - mern
+  core_skills:
+  - JavaScript
+  - TypeScript
+  - React
+  - Node.js
+  - Express
+  - HTML
+  - CSS
+  - REST API
+  - SQL
+  - Git
+  summary_angle: Fresher building responsive full-stack web apps with React, Node.js,
+    and REST APIs.
+- id: data_ai
+  name: Data / AI Analyst & Intern
+  title_keywords:
+  - data
+  - analyst
+  - ml
+  - ai
+  - machine learning
+  - nlp
+  - research intern
+  - python
+  core_skills:
+  - Python
+  - SQL
+  - Pandas
+  - NumPy
+  - Machine Learning
+  - NLP
+  - Git
+  summary_angle: Fresher interested in practical data pipelines, Python analytics,
+    and applied AI tools.
+education:
+- degree: B.Tech in Computer Science & Engineering
+  institution: Your College / University
+  location: India
+  year: '2026'
+  score: 8.2 CGPA
+projects:
+- name: Get-Hired — Local-First Job Search & Resume Tool
+  tech:
+  - Python
+  - FastAPI
+  - SQLite
+  - JavaScript
+  - ReportLab
+  - Ollama
+  tracks:
+  - backend
+  - fullstack
+  - data_ai
+  link: https://github.com/your-handle/Get-Hired
+  bullets:
+  - Built a local-first web app with FastAPI and SQLite to fetch remote and India-eligible
+    jobs and filter out senior or region-locked listings.
+  - Implemented deterministic keyword matching and cross-job skill-gap aggregation
+    to prioritize which skills to learn next.
+  - Added fact-guarded PDF resume tailoring with optional local Ollama LLM support.
+- name: Sample CRUD / API Project
+  tech:
+  - Node.js
+  - Express
+  - React
+  - PostgreSQL
+  - REST API
+  - Git
+  tracks:
+  - fullstack
+  - backend
+  link: ''
+  bullets:
+  - Designed a REST API with validation, pagination, and relational schema modeling
+    in PostgreSQL.
+  - Built a responsive React frontend with client-side filtering and error handling.
+experience: []
+certifications: []

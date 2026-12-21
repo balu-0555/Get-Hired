@@ -1,0 +1,416 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# Eligibility tags exposed in the UI & filters
+TAG_INDIA_LOCATION = "india_location"
+TAG_INDIA_REMOTE = "india_remote"
+TAG_WORLDWIDE_REMOTE = "worldwide_remote"
+TAG_VISA_SPONSORSHIP = "visa_sponsorship"
+TAG_REGION_LOCKED = "region_locked"
+TAG_LANGUAGE_MISMATCH = "language_mismatch"
+TAG_CLEARANCE_LOCKED = "clearance_locked"
+TAG_OFF_TARGET = "off_target_role"
+TAG_UNCLEAR = "unclear"
+
+ELIGIBILITY_LABELS = {
+    TAG_INDIA_LOCATION: "India (Location)",
+    TAG_INDIA_REMOTE: "India (Remote)",
+    TAG_WORLDWIDE_REMOTE: "Worldwide Remote",
+    TAG_VISA_SPONSORSHIP: "Visa Sponsorship",
+    TAG_REGION_LOCKED: "Region-Locked",
+    TAG_LANGUAGE_MISMATCH: "Language Mismatch",
+    TAG_CLEARANCE_LOCKED: "Security Clearance / Citizenship",
+    TAG_OFF_TARGET: "Off-Target Role",
+    TAG_UNCLEAR: "Location Unclear",
+}
+
+OFF_TARGET_TITLE_PATTERNS = [
+    r"\baccount\s+executive\b",
+    r"\bsales\b",
+    r"\bbusiness\s+development\b",
+    r"\bcopywriter\b",
+    r"\bfreelance\s+writer\b",
+    r"\bcontent\s+writer\b",
+    r"\bbookkeeper\b",
+    r"\baccountant\b",
+    r"\boffice\s+assistant\b",
+    r"\brecruiter\b",
+    r"\btalent\s+acquisition\b",
+    r"\bhuman\s+resources\b",
+    r"\bcommunity\s*&\s*belonging\b",
+    r"\bmarketing\s+manager\b",
+    r"\bbrand\s+manager\b",
+    r"\bgraphic\s+designer\b",
+    r"\bvideo\s+editor\b",
+    r"\bparalegal\b",
+    r"\blegal\s+counsel\b",
+    r"\bnurse\b",
+    r"\btherapist\b",
+    r"\bphysician\b",
+    r"\bpharmacist\b",
+    r"\bcustodian\b",
+    r"\bdriver\b",
+    r"\bmechanical\s+engineer\b",
+    r"\bcivil\s+engineer\b",
+    r"\belectrical\s+engineer\b",
+    r"\btechnical\s+trainer\b",
+]
+
+CLEARANCE_DEALBREAKER_PATTERNS = [
+    r"\bsecurity\s+clearance\b",
+    r"\bsicherheitsüberprüfung\b",
+    r"\bts/?sci\b",
+    r"\bsecret\s+clearance\b",
+    r"\btop\s+secret\b",
+    r"\bitar\b",
+    r"\bdefense\s+clearance\b",
+    r"\bgovernment\s+clearance\b",
+    r"\bcitizenship\s+(?:is\s+)?required\b",
+    r"\bmust\s+be\s+a\s+(?:us|u\.s\.|german|eu|uk|canadian|australian)\s+citizen\b",
+    r"\bactive\s+(?:dod|secret|ts)\s+clearance\b",
+]
+
+# Stopword/cue detection for non-English postings (common on global/EU boards like Arbeitnow)
+NON_ENGLISH_CUES: dict[str, list[str]] = {
+    "German": [
+        r"\b(?:wir\s+suchen|deine\s+aufgaben|was\s+du\s+mitbringst|du\s+bist|über\s+uns|unser\s+team|m/w/d|w/m/d|d/m/w|stellenanzeige|mitarbeiter|entwicklung|erfahrung\s+mit|kenntnisse\s+in|vollzeit|teilzeit|unbefristet|werkstudent|praktikum|ausbildung|bewerben|deutschkenntnisse|englischkenntnisse)\b",
+        r"\b(?:und|der|die|das|ist|mit|für|auf|nicht|auch|ein|eine|einer|eines|bei|nach|oder|zur|zum)\b",
+    ],
+    "French": [
+        r"\b(?:nous\s+recherchons|vos\s+missions|profil\s+recherché|h/f|f/h|cdi|cdd|stage|alternance|développeur|ingénieur|expérience\s+en|connaissance\s+de|poste\s+basé|rejoignez|équipe|entreprise|compétences|français|maîtrise\s+de)\b",
+        r"\b(?:les|des|une|dans|pour|avec|sur|par|plus|pas|être|avoir|nous|vous|est|sont|qui|que)\b",
+    ],
+    "Spanish": [
+        r"\b(?:buscamos|tus\s+funciones|requisitos|ofrecemos|desarrollador|ingeniero|experiencia\s+en|conocimientos\s+en|incorporación|remoto\s+desde|equipo|empresa|habilidades|imprescindible)\b",
+        r"\b(?:los|las|una|unos|para|con|por|como|más|pero|del|que|está|son)\b",
+    ],
+    "Dutch": [
+        r"\b(?:wij\s+zoeken|wat\s+ga\s+je\s+doen|wat\s+breng\s+je\s+mee|ontwikkelaar|ervaring\s+met|kennis\s+van|vacature|ons\s+team|werken\s+bij|solliciteer|nederlands|voltijd|deeltijd)\b",
+    ],
+}
+
+# Languages we check for explicit requirement statements (both foreign & South Indian regional languages)
+CHECKED_LANGUAGES = [
+    "french", "german", "spanish", "dutch", "italian", "portuguese", "japanese",
+    "korean", "mandarin", "chinese", "arabic", "russian", "polish", "swedish",
+    "norwegian", "danish", "finnish", "turkish", "tamil", "kannada", "malayalam",
+    "marathi", "bengali", "gujarati", "punjabi", "odia", "urdu",
+]
+
+
+def detect_language_issue(
+    title: str,
+    description: str,
+    spoken_languages: list[str] | None = None,
+) -> str | None:
+    """Return a short reason string if posting is written in or requires an unsupported language."""
+    known = {str(l).strip().lower() for l in (spoken_languages or ["English", "Telugu", "Hindi"])}
+    text = f"{title}\n{description}"
+    low = text.lower()
+    title_low = (title or "").lower()
+
+    # 1. Title gender markers common in German/French job boards
+    if "german" not in known and re.search(r"\((?:m/w/d|w/m/d|d/m/w|m/f/d)\)", title_low):
+        return "German job posting (m/w/d)"
+    if "french" not in known and re.search(r"\((?:h/f|f/h)\)", title_low):
+        return "French job posting (H/F)"
+
+    # 1b. Bilingual titles like "Bilingual Project Contributor (Hebrew / English)"
+    bilingual_m = re.search(r"\bbilingual\b.*\(([^)]+)\)", title_low)
+    if bilingual_m:
+        langs_in_title = [p.strip().split()[0] for p in re.split(r"[/,&+]", bilingual_m.group(1))]
+        for lang in langs_in_title:
+            if lang and lang not in known and lang != "english":
+                return f"Requires {lang.title()} language (bilingual role)"
+
+    # 2. Check if the posting text itself is written in a non-English language
+    for lang, patterns in NON_ENGLISH_CUES.items():
+        if lang.lower() in known:
+            continue
+        strong_hits = len(re.findall(patterns[0], low))
+        if strong_hits >= 2:
+            return f"Written in {lang}"
+        if len(patterns) > 1 and strong_hits >= 1:
+            stop_hits = len(re.findall(patterns[1], low))
+            if stop_hits >= 12:
+                return f"Written in {lang}"
+        if len(patterns) > 1 and len(re.findall(patterns[1], low)) >= 25:
+            return f"Written in {lang}"
+
+    # 3. Check explicit language requirement phrases (foreign + regional languages)
+    req_verbs = r"(?:fluent(?:\s+in)?|proficient(?:\s+in)?|native(?:\s+speaker(?:\s+of)?)?|mandatory|required|must\s+speak|knowledge\s+of|c[12]|b2|spoken\s+and\s+written|strong\s+command\s+of|proficiency\s+in)"
+    for lang in CHECKED_LANGUAGES:
+        if lang in known:
+            continue
+        # Patterns like "fluent in French", "German required", "Tamil mandatory", "C1 German"
+        p1 = rf"\b{req_verbs}\s+(?:\w+\s+){{0,2}}{lang}\b"
+        p2 = rf"\b{lang}\s+(?:is\s+)?(?:required|mandatory|essential|must|fluent|proficiency|speaker|language\s+required)\b"
+        if re.search(p1, low) or re.search(p2, low):
+            return f"Requires {lang.title()} language"
+
+    return None
+
+INDIA_CITIES = {
+    "bengaluru", "bangalore", "hyderabad", "pune", "chennai", "mumbai",
+    "navi mumbai", "thane", "noida", "gurugram", "gurgaon", "delhi",
+    "new delhi", "ncr", "kolkata", "ahmedabad", "kochi", "coimbatore",
+    "jaipur", "indore", "chandigarh", "thiruvananthapuram", "trivandrum",
+    "nagpur", "mysuru", "mysore", "visakhapatnam", "vizag", "surat",
+}
+
+WORLDWIDE_PATTERNS = [
+    r"\bworldwide\b",
+    r"\banywhere\b",
+    r"\bglobal\s+remote\b",
+    r"\bwork\s+from\s+anywhere\b",
+    r"\bremote\s*[-–—/(]?\s*(?:global|worldwide|any\s+location|international)",
+    r"\bany\s+country\b",
+    r"\bno\s+location\s+restriction",
+    r"\blocation\s+independent\b",
+]
+
+REGION_LOCK_PATTERNS = [
+    r"\bus\s+only\b",
+    r"\bu\.s\.?\s+only\b",
+    r"\bunited\s+states\s+only\b",
+    r"\bmust\s+(?:be\s+)?(?:located|reside|based|live)\s+in\s+(?:the\s+)?(?:us|u\.s\.|usa|united\s+states|canada|uk|eu|europe|germany|australia)",
+    r"\bauthorized\s+to\s+work\s+in\s+the\s+(?:us|u\.s\.|usa|united\s+states|uk|canada|eu|australia)",
+    r"\bus\s+(?:citizen|citizenship|resident|work\s+authorization)\b",
+    r"\b(?:remote|based)\s*[-–—,(]?\s*(?:us|usa|u\.s\.|uk|canada|eu|europe|emea|latam|americas|australia)\s+only\b",
+    r"\bonly\s+(?:us|usa|uk|canada|eu|europe)\b",
+    r"\bno\s+visa\s+sponsorship\b",
+    r"\bunable\s+to\s+sponsor\b",
+    r"\bcannot\s+sponsor\b",
+]
+
+VISA_PATTERNS = [
+    r"\bvisa\s+sponsorship\b",
+    r"\bsponsor\s+(?:a\s+)?visa\b",
+    r"\brelocation\s+(?:assistance|package|support|provided)\b",
+    r"\bwill\s+sponsor\b",
+    r"\bopen\s+to\s+sponsorship\b",
+]
+
+SENIOR_TITLE_PATTERNS = [
+    r"\bsenior\b", r"\bsr\.?\b", r"\bstaff\b", r"\bprincipal\b",
+    r"\blead\b", r"\barchitect\b", r"\bmanager\b", r"\bdirector\b",
+    r"\bvp\b", r"\bhead\s+of\b", r"\bfounding\b", r"\bdistinguished\b",
+]
+
+FRESHER_TITLE_PATTERNS = [
+    r"\bintern\b", r"\binternship\b", r"\bfresher\b", r"\bnew\s+grad\b",
+    r"\bgraduate\b", r"\bentry[\s-]level\b", r"\bjunior\b", r"\bjr\.?\b",
+    r"\btrainee\b", r"\bapprentice\b", r"\bassociate\b", r"\bcampus\b",
+]
+
+YEARS_RE = re.compile(
+    r"(?:minimum\s+of\s+|at\s+least\s+)?(\d{1,2})\s*(?:\+|to\s*\d{1,2}|-\s*\d{1,2})?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:experience|exp)?",
+    re.IGNORECASE,
+)
+
+
+def extract_years_required(text: str) -> int | None:
+    if not text:
+        return None
+    matches = []
+    for m in YEARS_RE.finditer(text):
+        yrs = int(m.group(1))
+        if 0 < yrs <= 15:
+            matches.append(yrs)
+    return min(matches) if matches else None
+
+
+def classify_seniority(title: str, description: str) -> tuple[str, int | None]:
+    title_low = (title or "").lower()
+    desc_low = (description or "").lower()
+    years = extract_years_required(f"{title}\n{description}")
+
+    if any(re.search(p, title_low) for p in FRESHER_TITLE_PATTERNS):
+        return "fresher", years if years is not None else 0
+
+    if any(re.search(p, title_low) for p in SENIOR_TITLE_PATTERNS):
+        return "senior", years
+
+    if years is not None:
+        if years <= 1:
+            return "fresher", years
+        if years <= 2:
+            return "junior", years
+        if years <= 4:
+            return "mid", years
+        return "senior", years
+
+    if re.search(r"\b(0\s*-\s*1|0\s*-\s*2|freshers?\s+(?:welcome|can\s+apply)|no\s+prior\s+experience)\b", desc_low):
+        return "fresher", 0
+
+    return "unclear", None
+
+
+def classify_location_eligibility(
+    location: str,
+    title: str,
+    description: str,
+    remote_flag: bool,
+    visa_flag: bool,
+    preferences: dict[str, Any],
+) -> tuple[str, str]:
+    loc_low = (location or "").lower()
+    combined = f"{location}\n{title}\n{description}".lower()
+    home_country = str(preferences.get("home_country", "India")).lower()
+    preferred_cities = {c.lower() for c in preferences.get("preferred_cities", [])}
+    all_india_cities = INDIA_CITIES | preferred_cities
+
+    mentions_india = home_country in loc_low or any(
+        re.search(rf"\b{re.escape(city)}\b", loc_low) for city in all_india_cities
+    )
+    mentions_india_desc = (
+        f"remote in {home_country}" in combined
+        or f"remote - {home_country}" in combined
+        or f"{home_country} remote" in combined
+        or f"anywhere in {home_country}" in combined
+        or f"based in {home_country}" in combined
+    )
+    is_remote = remote_flag or "remote" in loc_low or "work from home" in combined or "wfh" in combined
+    is_worldwide = any(re.search(p, combined) for p in WORLDWIDE_PATTERNS)
+    is_visa = visa_flag or any(re.search(p, combined) for p in VISA_PATTERNS)
+    is_region_locked = any(re.search(p, combined) for p in REGION_LOCK_PATTERNS)
+
+    # Explicit India match always takes highest priority
+    if mentions_india or mentions_india_desc:
+        if is_remote:
+            return TAG_INDIA_REMOTE, "Remote role open to India"
+        return TAG_INDIA_LOCATION, f"Located in {location or home_country.title()}"
+
+    # Check explicit non-India location strings BEFORE generic "worldwide/global" description matches
+    non_india_lock = re.search(
+        r"\b(united states|usa|us only|u\.s\.|canada|united kingdom|uk only|germany|deutschland|france|netherlands|spain|poland|australia|austria|switzerland|ireland|sweden|norway|denmark|finland|italy|belgium|czech|portugal|israel|senegal|philippines|ukraine|serbia|north macedonia|nigeria|kenya|egypt|brazil|mexico|argentina|colombia|latam|emea|singapore|japan|south korea|berlin|munich|münchen|hamburg|frankfurt|stuttgart|cologne|köln|düsseldorf|leipzig|dresden|zurich|zürich|geneva|vienna|wien|dublin|stockholm|oslo|copenhagen|helsinki|prague|warsaw|lisbon|madrid|barcelona|milan|rome|brussels|amsterdam|rotterdam|london|manchester|new york|san francisco|austin|seattle|boston|chicago|los angeles|miami|denver|atlanta|dallas|toronto|vancouver|montreal|paris|lyon|sydney|melbourne|tokyo|seoul)\b",
+        loc_low,
+    )
+    if non_india_lock and not is_visa:
+        if is_remote:
+            return TAG_REGION_LOCKED, f"Remote listing tied to {non_india_lock.group(0).title()}"
+        return TAG_REGION_LOCKED, f"On-site/region role in {non_india_lock.group(0).title()}"
+
+    # If explicitly region-locked elsewhere without visa sponsorship
+    if is_region_locked and not is_visa:
+        return TAG_REGION_LOCKED, "Restricted to another region / work authorization"
+
+    # Worldwide remote (only trust location field or explicit worldwide phrase, NOT generic "global team")
+    if is_worldwide and (is_remote or "worldwide" in loc_low or "anywhere" in loc_low):
+        return TAG_WORLDWIDE_REMOTE, "Worldwide remote (work from India)"
+
+    # Visa sponsorship / relocation bonus tier
+    if is_visa:
+        return TAG_VISA_SPONSORSHIP, "Mentions visa sponsorship or relocation support"
+
+    # Catch board footer cues (e.g., "Find Jobs in Germany on Arbeitnow") when not India/worldwide remote
+    if re.search(r"\bfind\s+jobs\s+in\s+(?:germany|uk|united\s+kingdom|us|usa|canada|europe|france|netherlands)\b", combined):
+        return TAG_REGION_LOCKED, "EU/foreign local job board listing without remote worldwide eligibility"
+
+    if is_remote and not loc_low.strip():
+        return TAG_UNCLEAR, "Remote (country restriction not specified — verify before applying)"
+
+    if is_remote:
+        return TAG_UNCLEAR, f"Remote ({location}) — verify India eligibility"
+
+    return TAG_UNCLEAR, "Location / remote eligibility unclear"
+
+
+def evaluate_eligibility(
+    job: dict[str, Any],
+    preferences: dict[str, Any],
+) -> dict[str, Any]:
+    elig_tag, elig_reason = classify_location_eligibility(
+        location=job.get("location", ""),
+        title=job.get("title", ""),
+        description=job.get("description", ""),
+        remote_flag=bool(job.get("remote_flag")),
+        visa_flag=bool(job.get("visa_flag")),
+        preferences=preferences,
+    )
+    seniority_tag, years_required = classify_seniority(
+        title=job.get("title", ""),
+        description=job.get("description", ""),
+    )
+
+    exp_level = str(preferences.get("experience_level", "fresher")).lower()
+    max_years = int(preferences.get("max_years_required", 2))
+
+    # Location acceptance check
+    loc_ok = True
+    reasons = [elig_reason]
+    if elig_tag == TAG_REGION_LOCKED:
+        loc_ok = False
+    elif elig_tag == TAG_INDIA_REMOTE and not preferences.get("include_india_remote", True):
+        loc_ok = False
+        reasons.append("India remote disabled in preferences")
+    elif elig_tag == TAG_WORLDWIDE_REMOTE and not preferences.get("include_worldwide_remote", True):
+        loc_ok = False
+        reasons.append("Worldwide remote disabled in preferences")
+    elif elig_tag == TAG_VISA_SPONSORSHIP and not preferences.get("include_visa_sponsorship", True):
+        loc_ok = False
+        reasons.append("Visa sponsorship tier disabled in preferences")
+
+    # Seniority check
+    sen_ok = True
+    if exp_level in ("fresher", "intern", "entry"):
+        if seniority_tag == "senior":
+            sen_ok = False
+            reasons.append("Senior/lead role flagged")
+        elif years_required is not None and years_required > max_years:
+            sen_ok = False
+            reasons.append(f"Requires {years_required}+ yrs (above max {max_years})")
+    elif exp_level == "junior" and years_required is not None and years_required > max_years + 2:
+        sen_ok = False
+        reasons.append(f"Requires {years_required}+ yrs")
+
+    # Off-target non-tech role gate (keeps feed clean for CS/IT/QA/Cyber/Data roles)
+    title_low = (job.get("title") or "").lower()
+    for pat in OFF_TARGET_TITLE_PATTERNS:
+        if re.search(pat, title_low):
+            return {
+                "eligibility_tag": TAG_OFF_TARGET,
+                "eligibility_reason": "Non-technical / off-target role title",
+                "seniority_tag": seniority_tag,
+                "years_required": years_required,
+                "is_eligible": False,
+            }
+
+    # Hard dealbreaker: security clearance / citizenship / export control
+    combined_low = f"{job.get('title', '')}\n{job.get('description', '')}".lower()
+    for pat in CLEARANCE_DEALBREAKER_PATTERNS:
+        m = re.search(pat, combined_low)
+        if m:
+            return {
+                "eligibility_tag": TAG_CLEARANCE_LOCKED,
+                "eligibility_reason": f"Dealbreaker: mentions '{m.group(0)}' (usually requires local citizenship)",
+                "seniority_tag": seniority_tag,
+                "years_required": years_required,
+                "is_eligible": False,
+            }
+
+    # Language eligibility check (skip non-English postings or required unsupported languages)
+    spoken = preferences.get("spoken_languages") or ["English", "Telugu", "Hindi"]
+    lang_issue = detect_language_issue(
+        title=job.get("title", ""),
+        description=job.get("description", ""),
+        spoken_languages=spoken,
+    )
+    if lang_issue:
+        return {
+            "eligibility_tag": TAG_LANGUAGE_MISMATCH,
+            "eligibility_reason": lang_issue,
+            "seniority_tag": seniority_tag,
+            "years_required": years_required,
+            "is_eligible": False,
+        }
+
+    return {
+        "eligibility_tag": elig_tag,
+        "eligibility_reason": " • ".join(reasons),
+        "seniority_tag": seniority_tag,
+        "years_required": years_required,
+        "is_eligible": loc_ok and sen_ok,
+    }
