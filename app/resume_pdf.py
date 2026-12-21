@@ -90,7 +90,21 @@ def build_default_skill_lines(
     }
     order = track_group_priority.get(track_id, list(skills_block.keys()))
     remaining_keys = [k for k in skills_block.keys() if k not in order]
-    ordered_keys = [k for k in order if k in skills_block] + remaining_keys
+    base_ordered = [k for k in order if k in skills_block] + remaining_keys
+
+    # Always bubble up any skill group that actually contains matched JD skills
+    # (so e.g. 'Microsoft Office' and 'TCP/IP' appear first on a Desktop Support resume!)
+    def _group_match_count(k: str) -> int:
+        items = skills_block.get(k)
+        if not isinstance(items, list):
+            return 0
+        return sum(1 for s in items if str(s).lower() in matched_low)
+
+    ordered_keys = sorted(
+        base_ordered,
+        key=lambda k: (_group_match_count(k) > 0, _group_match_count(k)),
+        reverse=True,
+    )
 
     lines: list[dict[str, str]] = []
     used: set[str] = set()
