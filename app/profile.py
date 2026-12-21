@@ -20,11 +20,16 @@ def load_profile() -> dict[str, Any]:
     return _normalize_profile(data)
 
 
+from datetime import datetime, timezone
+
 def save_profile(profile: dict[str, Any]) -> dict[str, Any]:
     ensure_dirs()
-    # Always keep a backup of the previous profile before overwriting.
+    # Keep timestamped backups outside git so repeated saves never overwrite the previous backup.
     if PROFILE_PATH.exists():
-        backup_path = PROFILE_PATH.with_suffix(".yaml.bak")
+        backup_dir = PROFILE_PATH.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ_%f")
+        backup_path = backup_dir / f"profile_{stamp}.yaml.bak"
         shutil.copyfile(PROFILE_PATH, backup_path)
     normalized = _normalize_profile(profile)
     with PROFILE_PATH.open("w", encoding="utf-8") as fh:

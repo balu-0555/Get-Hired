@@ -247,7 +247,11 @@ YEARS_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(one|two|three|four|five|six|seven|eight|nine|ten)\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|work\s+|industry\s+|professional\s+|prior\s+)?(?:experience|exp|in\s+|with\s+)\b",
+        r"\b(one|two|three|four|five|six|seven|eight|nine|ten)\s*\+?\s*(?:years?|yrs?)(?:'|’)?\s+(?:of\s+)?(?:relevant\s+|work\s+|industry\s+|professional\s+|prior\s+)?(?:experience|exp|in\s+|with\s+)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:minimum|min\.?|at\s+least)\s+(one|two|three|four|five|six|seven|eight|nine|ten)\s*\+?\s*(?:years?|yrs?)(?:'|’)?\b",
         re.IGNORECASE,
     ),
 ]

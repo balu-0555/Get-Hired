@@ -189,11 +189,12 @@ def api_get_profile() -> dict[str, Any]:
 
 @app.put("/api/profile")
 def api_save_profile(payload: ProfilePayload) -> dict[str, Any]:
-    # Prevent accidental empty `{}` or partial saves from wiping the user's profile.
-    if not payload.model_fields_set or "identity" not in payload.model_fields_set or not payload.identity:
+    # Reject empty or partial saves so projects/skills/preferences can never be wiped accidentally.
+    required_sections = {"identity", "preferences", "skills"}
+    if not required_sections.issubset(payload.model_fields_set) or not payload.identity:
         raise HTTPException(
             status_code=400,
-            detail="Refusing empty or partial profile save. Include identity and full profile fields.",
+            detail="Refusing empty or partial profile save. Include identity, preferences, and skills.",
         )
     saved = save_profile(payload.model_dump())
     rescored = _rescore_all_jobs(saved)

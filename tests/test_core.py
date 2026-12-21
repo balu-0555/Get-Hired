@@ -517,6 +517,50 @@ def test_profile_wipe_and_second_audit_regressions(tmp_path: Path, monkeypatch):
         assert r.json()["status"] == "new"
 
 
+def test_part_a_audit_regressions(tmp_path: Path, monkeypatch):
+    from app.fresher_meta import extract_fresher_meta
+    from app.profile import save_profile
+
+    # 1. Partial profile payload {"identity":{"full_name":"X"}} must be rejected (400)
+    db_file = tmp_path / "parta.db"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    init_db(db_file)
+    with TestClient(main.app) as client:
+        r = client.put("/api/profile", json={"identity": {"full_name": "X"}})
+        assert r.status_code == 400
+
+    # Timestamped backups written to data/backups/ (never overwriting a single .bak)
+    prof_path = tmp_path / "profile.yaml"
+    monkeypatch.setattr("app.profile.PROFILE_PATH", prof_path)
+    save_profile(_fixture_profile())
+    save_profile(_fixture_profile())
+    save_profile(_fixture_profile())
+    backups = list((tmp_path / "backups").glob("profile_*.yaml.bak"))
+    assert len(backups) == 2
+
+    # 2. "Pay Rs 2000 as training charges." -> scam flag, NOT shown as pay
+    m_train = extract_fresher_meta("Intern", "Pay Rs 2000 as training charges.")
+    assert any(f["flag"] == "Pay for training" for f in m_train["scam_flags"])
+    assert m_train["compensation"] == ""
+
+    # 3. "Bond: 18 months." -> detected as service bond
+    m_bond = extract_fresher_meta("Developer", "Bond: 18 months.")
+    assert "18 months" in m_bond["service_bond"].lower()
+
+    # 4. "Minimum 65 percent in B.Tech" -> detected as marks cutoff
+    m_pct = extract_fresher_meta("Graduate", "Minimum 65 percent in B.Tech")
+    assert m_pct["cgpa_cutoff"] == "65%+"
+
+    # 5. "Minimum two years' experience." -> fails 1-year fresher limit
+    res_two = evaluate_eligibility(
+        {"title": "Python Developer", "location": "Hyderabad, India", "description": "Minimum two years' experience."},
+        _prefs(),
+    )
+    assert res_two["years_required"] == 2
+    assert res_two["is_eligible"] is False
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

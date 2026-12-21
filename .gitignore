@@ -7,6 +7,8 @@ __pycache__/
 # Local data & generated outputs (keep example profile only)
 data/get_hired.db
 data/profile.yaml
+data/*.bak
+data/backups/
 data/exports/
 *.pdf
 

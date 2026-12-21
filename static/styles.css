@@ -255,16 +255,16 @@ code { background: #0b1120; padding: 1px 5px; border-radius: 4px; font-size: 12p
 
 /* Responsive Mobile View (list-first, detail as separate screen!) */
 @media (max-width: 860px) {
-  .app-shell { grid-template-columns: 1fr; }
+  .app-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .sidebar {
     position: sticky; top: 0; height: auto; z-index: 30;
-    padding: 10px 12px; gap: 8px;
+    padding: 8px 12px 6px; gap: 6px;
     border-right: none; border-bottom: 1px solid var(--border);
   }
   .sidebar-stats, .sidebar-footer, .subtitle { display: none; }
-  .nav { flex-direction: row; overflow-x: auto; gap: 4px; }
-  .tab { padding: 7px 10px; font-size: 12.5px; white-space: nowrap; }
-  .main { padding: 10px; }
+  .nav { flex-direction: row; overflow-x: auto; gap: 4px; padding-bottom: 0; margin-bottom: 0; }
+  .tab { padding: 6px 10px; font-size: 12.5px; white-space: nowrap; }
+  .main { padding: 10px; align-self: start; }
   .split-view { grid-template-columns: 1fr; }
   .job-list { max-height: none; }
   .job-detail { display: none; position: static; max-height: none; }

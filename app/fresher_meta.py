@@ -16,11 +16,11 @@ CGPA_RE = re.compile(
 )
 # Only treat percentages as academic cutoffs when academic context is present (never "99% uptime"!)
 ACADEMIC_PCT_RE = re.compile(
-    r"\b([5-9]\d)\s*%\s*(?:and\s+above|or\s+above|throughout|aggregate|minimum|in\s+b\.?tech|in\s+graduation|in\s+10th|in\s+12th|marks)\b",
+    r"\b([5-9]\d)\s*(?:%|percent)\s*(?:and\s+above|or\s+above|throughout|aggregate|minimum|in\s+b\.?tech|in\s+graduation|in\s+10th|in\s+12th|marks)?\b",
     re.IGNORECASE,
 )
 ACADEMIC_CONTEXT_RE = re.compile(
-    r"\b(?:aggregate|throughout|marks|score|cgpa|gpa|percentage|graduation|degree|b\.?tech|academics?|10th|12th)\b",
+    r"\b(?:aggregate|throughout|marks|score|cgpa|gpa|percentage|percent|graduation|degree|b\.?tech|academics?|10th|12th|or\s+above|and\s+above)\b",
     re.IGNORECASE,
 )
 
@@ -34,7 +34,7 @@ BRANCH_PATTERNS: dict[str, str] = {
 }
 
 BOND_RE = re.compile(
-    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond|(?:service|employment|training|mandatory)\s+(?:bond|agreement)|bond\s+(?:of|for)\s+\d+(?:\.\d+)?\s*(?:years?|yrs?|months?))\b[^.!?\n]{0,40})",
+    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond|(?:service|employment|training|mandatory)\s+(?:bond|agreement)|bond\s*(?:[:\-–]|of|for)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?|months?))\b[^.!?\n]{0,40})",
     re.IGNORECASE,
 )
 
@@ -44,14 +44,14 @@ COMP_PATTERNS = [
 ]
 
 FEE_LINE_RE = re.compile(
-    r"\b(?:pay\s+(?:a\s+)?fee|registration\s+fee|application\s+fee|security\s+deposit|refundable\s+deposit|enrollment\s+fee|upfront\s+payment)\b",
+    r"\b(?:pay\s+(?:a\s+)?(?:fee|rs\.?|inr|₹)|training\s+charges?|registration\s+fee|application\s+fee|security\s+deposit|refundable\s+deposit|enrollment\s+fee|upfront\s+payment)\b",
     re.IGNORECASE,
 )
 
 SCAM_RULES: list[tuple[str, str]] = [
     ("Registration fee", r"\b(?:registration|enrollment|onboarding|application)\s+fees?\b(?!\s+processing\s+module)"),
     ("Security deposit", r"\b(?:security|refundable)\s+deposit\b"),
-    ("Pay for training", r"\b(?:pay|paid|charge)\s+(?:for\s+)?(?:the\s+)?(?:training|internship|course|certificate)\b|\btraining\s+cum\s+placement\s+fee\b"),
+    ("Pay for training", r"\b(?:pay|paid|charge)\s+(?:for\s+)?(?:the\s+)?(?:training|internship|course|certificate)\b|\btraining\s+cum\s+placement\s+fee\b|\bpay\b.{0,30}\btraining\s+charges?\b|\btraining\s+charges?\b"),
     ("Upfront payment", r"\b(?:upfront\s+payment|pay\s+before\s+joining|fee\s+applicable|pay\s+(?:a\s+)?fee\s+of\b.{0,40}|must\s+pay.{0,35}(?:before\s+joining|to\s+join|rs\.?|inr|₹))\b"),
     ("WhatsApp/Telegram-only", r"\b(?:whatsapp|telegram)\s+(?:only|number\s+only|to\s+apply|me\s+at)\b"),
 ]
@@ -83,6 +83,8 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
         for chunk in re.split(r"[\n\r.!?;]+", text):
             cl = chunk.lower()
             if any(bad in cl for bad in ("uptime", "sla", "availability", "accuracy")):
+                continue
+            if not ACADEMIC_CONTEXT_RE.search(chunk):
                 continue
             pm = ACADEMIC_PCT_RE.search(chunk)
             if pm and int(pm.group(1)) >= 50:
