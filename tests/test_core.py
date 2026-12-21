@@ -24,12 +24,75 @@ from app.resume_pdf import generate_tailored_pdf
 def _prefs() -> dict:
     return {
         "experience_level": "fresher",
-        "max_years_required": 2,
+        "max_years_required": 1,
         "home_country": "India",
         "preferred_cities": ["Bengaluru", "Hyderabad", "Pune"],
         "include_india_remote": True,
         "include_worldwide_remote": True,
         "include_visa_sponsorship": True,
+        "spoken_languages": ["English", "Telugu", "Hindi"],
+    }
+
+
+def _fixture_profile() -> dict:
+    """Self-contained fixture profile so tests always pass on a fresh clone without private data/profile.yaml."""
+    return {
+        "identity": {
+            "full_name": "Test Candidate",
+            "email": "test@example.com",
+            "phone": "+91 90000 00000",
+            "location": "Hyderabad, India",
+            "linkedin": "https://linkedin.com/in/test-candidate",
+            "github": "https://github.com/test-candidate",
+            "summary": "Fresher CS graduate.",
+        },
+        "preferences": _prefs(),
+        "skills": {
+            "languages": ["Python", "TypeScript", "JavaScript", "SQL"],
+            "qa_and_testing": ["Playwright", "Pytest", "Postman"],
+            "databases_and_cloud": ["PostgreSQL", "Docker", "Git"],
+            "frameworks_and_apis": ["FastAPI", "React", "REST API"],
+        },
+        "role_tracks": [
+            {
+                "id": "qa",
+                "name": "QA / Test Automation Engineer",
+                "title_keywords": ["qa", "test", "automation", "playwright", "intern"],
+                "core_skills": ["Playwright", "TypeScript", "Pytest", "Postman", "SQL"],
+                "summary_angle": "Fresher focused on Playwright E2E and API testing.",
+            },
+            {
+                "id": "backend",
+                "name": "Backend / Python Developer",
+                "title_keywords": ["backend", "python", "fastapi", "api", "developer"],
+                "core_skills": ["Python", "FastAPI", "PostgreSQL", "SQL", "Docker"],
+                "summary_angle": "Fresher building Python APIs.",
+            },
+        ],
+        "education": [
+            {"degree": "B.Tech CS", "institution": "Test College", "year": "2022–2026", "score": "8.2/10.0"}
+        ],
+        "experience": [
+            {
+                "role": "QA Intern",
+                "company": "DemoCorp",
+                "duration": "2026",
+                "tracks": ["qa"],
+                "bullets": ["Built automated Playwright tests."],
+            }
+        ],
+        "projects": [
+            {
+                "name": "Test Suite",
+                "tech": ["Playwright", "TypeScript", "Pytest"],
+                "tracks": ["qa"],
+                "link": "https://github.com/test-candidate/suite",
+                "bullets": ["Created cross-browser E2E tests."],
+            }
+        ],
+        "certifications": [
+            {"name": "Playwright 101", "tracks": ["qa"]},
+        ],
     }
 
 
@@ -138,7 +201,7 @@ def test_eligibility_language_mismatch_filtered():
     assert res_ta["is_eligible"] is False
 
     # Sparse 2-skill JD should not falsely claim 100% match
-    profile = load_profile()
+    profile = _fixture_profile()
     sparse = match_job_to_profile({"title": "Python Intern", "description": "Use Python and SQL."}, profile)
     assert sparse["match_score"] < 80.0
 
@@ -164,7 +227,7 @@ def test_auterion_clearance_and_embedded_regression():
     assert elig["eligibility_tag"] == TAG_CLEARANCE_LOCKED
     assert elig["is_eligible"] is False
 
-    profile = load_profile()
+    profile = _fixture_profile()
     m = match_job_to_profile(job, profile)
     assert "End-to-End Testing" not in m["matched_skills"]
     assert "C++" in m["missing_skills"]
@@ -172,8 +235,81 @@ def test_auterion_clearance_and_embedded_regression():
     assert m["match_score"] < 55.0
 
 
+def test_negated_visa_and_experience_edge_cases():
+    from app.matcher import extract_skills_from_text
+
+    # 1. "We offer no visa sponsorship" must NEVER be classified as visa_sponsorship
+    res_no_visa = evaluate_eligibility(
+        {
+            "title": "Software Engineer",
+            "location": "New York, US",
+            "description": "We offer no visa sponsorship for this position.",
+            "remote_flag": False,
+            "visa_flag": False,
+        },
+        _prefs(),
+    )
+    assert res_no_visa["eligibility_tag"] == TAG_REGION_LOCKED
+    assert res_no_visa["is_eligible"] is False
+
+    # 2. Experience limits before punctuation or end of line must be caught
+    res_exp_range = evaluate_eligibility(
+        {
+            "title": "Python Developer",
+            "location": "Hyderabad, India",
+            "description": "Experience: 3-5 years",
+            "remote_flag": False,
+        },
+        _prefs(),
+    )
+    assert res_exp_range["years_required"] == 3
+    assert res_exp_range["is_eligible"] is False
+
+    res_exp_min = evaluate_eligibility(
+        {
+            "title": "Backend Engineer",
+            "location": "Bengaluru, India",
+            "description": "Minimum experience of 4 years.",
+            "remote_flag": False,
+        },
+        _prefs(),
+    )
+    assert res_exp_min["years_required"] == 4
+    assert res_exp_min["is_eligible"] is False
+
+    # 3. Company history must NOT falsely reject a fresher-friendly posting
+    res_company_hist = evaluate_eligibility(
+        {
+            "title": "Software Engineer",
+            "location": "Hyderabad, India",
+            "description": "Our company has 12 years of history. Freshers welcome.",
+            "remote_flag": False,
+        },
+        _prefs(),
+    )
+    assert res_company_hist["years_required"] == 0
+    assert res_company_hist["is_eligible"] is True
+
+    # 4. Ordinary English words must NOT invent skills
+    false_skills = extract_skills_from_text(
+        "We want teammates who excel in a team, react quickly under pressure, and express your ideas clearly."
+    )
+    assert "Microsoft Excel" not in false_skills
+    assert "React" not in false_skills
+    assert "Express" not in false_skills
+
+    # 5. Real tech mentions MUST still be extracted
+    real_skills = extract_skills_from_text(
+        "Experience with Python, React.js, Node.js/Express, and MS Excel dashboards."
+    )
+    assert "Python" in real_skills
+    assert "React" in real_skills
+    assert "Express" in real_skills
+    assert "Microsoft Excel" in real_skills
+
+
 def test_matcher_and_skill_gaps():
-    profile = load_profile()
+    profile = _fixture_profile()
     job1 = {
         "title": "Junior QA Automation Engineer",
         "description": "We use Playwright, TypeScript, Pytest, Docker, Kubernetes, and AWS.",
@@ -199,7 +335,7 @@ def test_pdf_generation_and_import_and_split(tmp_path: Path, monkeypatch):
     from app.resume_import import extract_resume_facts_from_pdf
 
     monkeypatch.setattr("app.resume_pdf.EXPORTS_DIR", tmp_path)
-    profile = load_profile()
+    profile = _fixture_profile()
     job = {
         "id": 99,
         "title": "Python Backend Intern",

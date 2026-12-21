@@ -21,12 +21,12 @@ SKILL_CATALOG: dict[str, list[str]] = {
     "SQL": [r"\bsql\b"],
     "HTML": [r"\bhtml5?\b"],
     "CSS": [r"\bcss3?\b", r"\btailwind\b", r"\bsass\b"],
-    "React": [r"\breact(?:\.js|js)?\b"],
+    "React": [r"\breact(?:\.js|js)\b", r"\breact\s+(?:hooks?|native|router|redux|frontend|ui|developer|components?)\b", r"(?:,\s*|/\s*|\band\s+)React\b", r"\bReact(?:\s*,|\s*/|\s+and\s+(?:Node|TypeScript|JavaScript|Redux|Next))"],
     "Next.js": [r"\bnext(?:\.js|js)\b"],
     "Vue": [r"\bvue(?:\.js|js)?\b"],
     "Angular": [r"\bangular\b"],
     "Node.js": [r"\bnode(?:\.js|js)?\b"],
-    "Express": [r"\bexpress(?:\.js|js)?\b"],
+    "Express": [r"\bexpress(?:\.js|js)\b", r"\bnode(?:\.js|js)?\s*(?:/|,|and)\s*express\b", r"\bexpress\s+(?:api|server|backend|framework|middleware)\b"],
     "FastAPI": [r"\bfastapi\b"],
     "Django": [r"\bdjango\b"],
     "Flask": [r"\bflask\b"],
@@ -105,7 +105,12 @@ SKILL_CATALOG: dict[str, list[str]] = {
     "Pydantic": [r"\bpydantic\b"],
     "Streamlit": [r"\bstreamlit\b"],
     "Generative AI": [r"\bgenerative\s+ai\b", r"\bgen\s*ai\b"],
-    "Microsoft Excel": [r"\bmicrosoft\s+excel\b", r"\bms\s+excel\b", r"\bexcel\b"],
+    "Microsoft Excel": [
+        r"\bmicrosoft\s+excel\b",
+        r"\bms[\s\-]?excel\b",
+        r"\bexcel\s+(?:sheets?|formulas?|macros?|pivot|vlookup|xlookup|dashboards?|spreadsheets?|skills?|proficiency)\b",
+        r"(?:,\s*|/\s*)Excel(?:\s*,|\s*/|\s+and\b|\s*\.|$)",
+    ],
     "Microsoft Word": [r"\bmicrosoft\s+word\b", r"\bms\s+word\b"],
     "Microsoft PowerPoint": [r"\bpowerpoint\b", r"\bms\s+powerpoint\b"],
     "Microsoft Office": [r"\bmicrosoft\s+office\b", r"\bms\s+office\b", r"\boffice\s+365\b"],
@@ -201,10 +206,22 @@ SKILL_CATALOG: dict[str, list[str]] = {
 
 
 def extract_skills_from_text(text: str) -> list[str]:
-    low = (text or "").lower()
+    raw = text or ""
+    low = raw.lower()
     found: list[str] = []
+    # Case-sensitive patterns (disambiguates capitalized React/Excel in skill lists from verbs "react quickly"/"excel in a team")
+    case_sensitive_skills = {"React", "Microsoft Excel"}
     for skill, patterns in SKILL_CATALOG.items():
-        if any(re.search(pat, low) for pat in patterns):
+        if skill in case_sensitive_skills:
+            hit = False
+            for pat in patterns:
+                flags = 0 if ("React" in pat or "Excel" in pat) else re.IGNORECASE
+                if re.search(pat, raw, flags=flags):
+                    hit = True
+                    break
+            if hit:
+                found.append(skill)
+        elif any(re.search(pat, low) for pat in patterns):
             found.append(skill)
     return found
 

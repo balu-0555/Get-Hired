@@ -185,6 +185,17 @@ REGION_LOCK_PATTERNS = [
     r"\bcannot\s+sponsor\b",
 ]
 
+NEGATED_VISA_PATTERNS = [
+    r"\bno\s+visa\s+sponsorship\b",
+    r"\bwithout\s+visa\s+sponsorship\b",
+    r"\bnot\s+(?:able\s+to\s+|offering\s+|providing\s+)?(?:sponsor(?:ing)?|visa\s+sponsorship)\b",
+    r"\b(?:do|does|will|can)\s*not\s+(?:offer|provide|sponsor)\b.{0,25}\b(?:visa|sponsorship)\b",
+    r"\bwon'?t\s+(?:offer|provide|sponsor)\b.{0,25}\b(?:visa|sponsorship)\b",
+    r"\bunable\s+to\s+sponsor\b",
+    r"\bcannot\s+sponsor\b",
+    r"\bsponsorship\s+(?:is\s+)?not\s+(?:available|offered|provided)\b",
+]
+
 VISA_PATTERNS = [
     r"\bvisa\s+sponsorship\b",
     r"\bsponsor\s+(?:a\s+)?visa\b",
@@ -205,8 +216,25 @@ FRESHER_TITLE_PATTERNS = [
     r"\btrainee\b", r"\bapprentice\b", r"\bassociate\b", r"\bcampus\b",
 ]
 
-YEARS_RE = re.compile(
-    r"(?:minimum\s+of\s+|at\s+least\s+)?(\d{1,2})\s*(?:\+|to\s*\d{1,2}|-\s*\d{1,2})?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:experience|exp)?",
+# Match candidate experience requirements cleanly (including end-of-line & punctuation),
+# while ignoring company-history phrases like "12 years of history" or "20 years in business".
+YEARS_PATTERNS = [
+    re.compile(
+        r"\bexperience\s*(?:required)?\s*[:\-–]\s*(\d{1,2})\s*(?:\+|to\s*\d{1,2}|[-–]\s*\d{1,2})?\s*(?:years?|yrs?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:minimum|min\.?|at\s+least)\s+(?:of\s+)?(?:experience\s+of\s+)?(\d{1,2})\s*(?:\+|to\s*\d{1,2}|[-–]\s*\d{1,2})?\s*(?:years?|yrs?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(\d{1,2})\s*(?:\+|to\s*\d{1,2}|[-–]\s*\d{1,2})?\s*(?:years?|yrs?)\s+(?:of\s+)?(?:hands[\s-]on\s+|relevant\s+|work\s+|industry\s+|professional\s+|prior\s+|software\s+|practical\s+)?(?:experience|exp)\b",
+        re.IGNORECASE,
+    ),
+]
+
+COMPANY_HISTORY_RE = re.compile(
+    r"\b(?:company|we\s+have|our\s+team\s+has|founded|established|serving|in\s+business|of\s+history|of\s+excellence|of\s+heritage|of\s+legacy|track\s+record)\b",
     re.IGNORECASE,
 )
 
@@ -214,11 +242,19 @@ YEARS_RE = re.compile(
 def extract_years_required(text: str) -> int | None:
     if not text:
         return None
-    matches = []
-    for m in YEARS_RE.finditer(text):
-        yrs = int(m.group(1))
-        if 0 < yrs <= 15:
-            matches.append(yrs)
+    matches: list[int] = []
+    # Split into sentences/lines so company history in one sentence doesn't mask or fake requirements in another
+    for chunk in re.split(r"[\n\r.!?;]+", text):
+        c = chunk.strip()
+        if not c:
+            continue
+        if COMPANY_HISTORY_RE.search(c) and not re.search(r"\b(?:required|must\s+have|minimum|applicant|candidate|seeking)\b", c, re.IGNORECASE):
+            continue
+        for pat in YEARS_PATTERNS:
+            for m in pat.finditer(c):
+                yrs = int(m.group(1))
+                if 0 < yrs <= 15:
+                    matches.append(yrs)
     return min(matches) if matches else None
 
 
@@ -274,8 +310,16 @@ def classify_location_eligibility(
     )
     is_remote = remote_flag or "remote" in loc_low or "work from home" in combined or "wfh" in combined
     is_worldwide = any(re.search(p, combined) for p in WORLDWIDE_PATTERNS)
-    is_visa = visa_flag or any(re.search(p, combined) for p in VISA_PATTERNS)
-    is_region_locked = any(re.search(p, combined) for p in REGION_LOCK_PATTERNS)
+
+    # Check negated sponsorship BEFORE positive visa patterns so "no visa sponsorship" never counts as sponsorship!
+    has_negated_visa = any(re.search(p, combined) for p in NEGATED_VISA_PATTERNS)
+    cleaned_for_visa = combined
+    for p in NEGATED_VISA_PATTERNS:
+        cleaned_for_visa = re.sub(p, " ", cleaned_for_visa)
+    is_visa = (bool(visa_flag) and not has_negated_visa) or any(
+        re.search(p, cleaned_for_visa) for p in VISA_PATTERNS
+    )
+    is_region_locked = has_negated_visa or any(re.search(p, combined) for p in REGION_LOCK_PATTERNS)
 
     # Explicit India match always takes highest priority
     if mentions_india or mentions_india_desc:
