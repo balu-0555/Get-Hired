@@ -95,6 +95,16 @@ async def check_ollama() -> dict[str, Any]:
         return {"available": False, "models": [], "default_model": ""}
 
 
+def _pick_numeric_fact(items: list[dict[str, Any]]) -> str:
+    """Find one concrete bullet containing a number/metric from selected items (never invents)."""
+    for item in items:
+        for b in item.get("bullets") or []:
+            txt = str(b.get("text", "") if isinstance(b, dict) else b).strip()
+            if txt and re.search(r"\b\d+(?:[.,]\d+)?\s*(?:%|x|\+|ms|s|min|hr|hrs|k|m|gb|mb|users|tests|tickets|endpoints|pipelines|services)?\b", txt, re.IGNORECASE):
+                return txt.rstrip(".") + "."
+    return ""
+
+
 async def generate_tailored_summary(
     job: dict[str, Any],
     profile: dict[str, Any],
@@ -105,35 +115,27 @@ async def generate_tailored_summary(
     selected_experience: list[dict[str, Any]] | None = None,
     selected_projects: list[dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
-    """Build a 3-sentence resume summary strictly from verified facts:
-    1) Education, 2) Strongest evidence from items in THAT PDF (NO skill lists), 3) Target role (NO target company).
+    """Build a crisp, factual summary with NO degree, NO CGPA, and NO filler:
+    uses one concrete fact with its number from selected items + target role (never mentions target company).
     """
-    edu = (profile.get("education") or [{}])[0]
-    degree = str(edu.get("degree") or "Computer Science graduate").strip()
-    inst = str(edu.get("institution") or "").strip()
-    year = str(edu.get("year") or "").strip()
-    score = str(edu.get("score") or "").strip()
-    edu_parts = [degree]
-    if inst:
-        edu_parts.append(f"from {inst}")
-    if year:
-        edu_parts.append(f"({year})")
-    s1 = " ".join(edu_parts) + (f", graduating with {score}." if score else ".")
-
     shown_exp = selected_experience if selected_experience is not None else (profile.get("experience") or [])
     shown_proj = selected_projects if selected_projects is not None else (profile.get("projects") or [])
+    role_name = (headline or job.get("title") or "Software Engineer").strip()
+
+    numeric_fact = _pick_numeric_fact([*shown_exp, *shown_proj])
     if shown_exp:
         top_e = shown_exp[0]
-        s2 = f"Completed hands-on work as {top_e.get('role', 'Intern')} at {top_e.get('company', '')}."
+        lead = f"Previously {top_e.get('role', 'Intern')} at {top_e.get('company', '')}."
     elif shown_proj:
         top_p = str(shown_proj[0].get("name", "")).split("–")[0].strip()
-        s2 = f"Built practical software demonstrated in {top_p}."
+        lead = f"Built {top_p}."
     else:
-        s2 = "Prepared with strong academic coursework and structured engineering practice."
+        lead = f"Early-career developer targeting {role_name}."
 
-    role_name = (headline or job.get("title") or "Software Engineer").strip()
-    s3 = f"Targeting the {role_name} role to deliver reliable, measurable results."
-    fallback = f"{s1} {s2} {s3}"
+    if numeric_fact:
+        fallback = f"{lead} {numeric_fact} Targeting the {role_name} role."
+    else:
+        fallback = f"{lead} Targeting the {role_name} role."
 
     if not use_ollama:
         return fallback, False
@@ -143,6 +145,7 @@ async def generate_tailored_summary(
     if not status["available"] or not chosen_model:
         return fallback, False
 
+    degree = str((profile.get("education") or [{}])[0].get("degree") or "Early-career developer").strip()
     skills_str = ", ".join(flatten_skills(profile)[:6])
     prompt = (
         "Write a crisp 2-sentence resume summary (max 45 words) tailored to the target job.\n"

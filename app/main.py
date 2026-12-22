@@ -39,7 +39,7 @@ from app.sources.remotive import fetch_remotive
 VALID_STATUSES = {"new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"}
 # Bump RULES_VERSION whenever eligibility, matching, verdict, fresher_meta, or scam rules change.
 # Startup detects stale hashes and triggers a background re-score automatically.
-RULES_VERSION = "1"
+RULES_VERSION = "2"
 
 
 def _needs_startup_rescore() -> int:

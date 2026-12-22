@@ -176,19 +176,26 @@ def build_default_skill_lines(
     matched_skills: list[str],
     track: dict[str, Any],
     extra_skills: list[str] | None = None,
+    selected_item_skills: list[str] | None = None,
     max_per_group: int = 8,
     max_groups: int = 4,
 ) -> list[dict[str, str]]:
-    """Grouped by category, ONLY skills from the JD or Core skills, max 4 lines.
-    Strictly excludes `never_on_resumes`. No 'Additional Skills' dumping ground.
+    """Skills = core skills + JD matches + every skill used in selected items.
+    Grouped by category, max 4 lines. Strictly excludes `never_on_resumes`.
+    Never returns empty if the user has any skill available.
     """
     skills_block = profile.get("skills") or {}
     never = _never_set(profile)
     core_skills = _core_list(profile)
     core_low = {s.lower() for s in core_skills}
+    item_skills_clean = [
+        str(s).strip() for s in (selected_item_skills or [])
+        if str(s).strip() and str(s).strip().lower() not in never
+    ]
     allowed_low = (
         {str(s).strip().lower() for s in matched_skills if str(s).strip()}
         | {str(s).strip().lower() for s in (extra_skills or []) if str(s).strip()}
+        | {s.lower() for s in item_skills_clean}
         | core_low
     ) - never
 
@@ -200,7 +207,7 @@ def build_default_skill_lines(
         lines.append({"label": "Core Skills", "items": ", ".join(core_skills[:max_per_group])})
         used.update(s.lower() for s in core_skills[:max_per_group])
 
-    # Remaining lines: ONLY category skills present in allowed_low (JD matched / extra / core), NEVER 'confirmed_extra' / 'Additional Skills'
+    # Remaining lines: ONLY category skills present in allowed_low (JD matched / extra / selected items / core)
     ordered_keys = [k for k in skills_block.keys() if k != "confirmed_extra"]
     def _cat_hits(k: str) -> int:
         raw = skills_block.get(k)
@@ -230,18 +237,37 @@ def build_default_skill_lines(
             label = CATEGORY_LABELS.get(key, key.replace("_", " ").title())
             lines.append({"label": label, "items": ", ".join(picked)})
 
-    # If user explicitly confirmed extra JD skills not in any category above, append them cleanly to the last category line
-    leftover_extras = [
-        str(s).strip()
-        for s in (extra_skills or [])
-        if str(s).strip()
-        and str(s).strip().lower() not in never
-        and str(s).strip().lower() not in used
-    ]
-    if leftover_extras and lines:
-        lines[-1]["items"] = lines[-1]["items"] + ", " + ", ".join(leftover_extras)
-    elif leftover_extras:
-        lines.append({"label": "Relevant Skills", "items": ", ".join(leftover_extras)})
+    # Ensure every skill used in selected items & user-confirmed extras appears cleanly
+    leftover_pool = [*(extra_skills or []), *item_skills_clean]
+    leftover_extras: list[str] = []
+    for raw_s in leftover_pool:
+        t = str(raw_s).strip()
+        tl = t.lower()
+        if t and tl not in never and tl not in used:
+            leftover_extras.append(t)
+            used.add(tl)
+    if leftover_extras:
+        if len(lines) < max_groups:
+            lines.append({"label": "Applied Skills", "items": ", ".join(leftover_extras[:max_per_group])})
+        elif lines:
+            lines[-1]["items"] = lines[-1]["items"] + ", " + ", ".join(leftover_extras[:4])
+
+    # Fallback: never leave Technical Skills empty if profile has any skills
+    if not lines:
+        fallback_skills: list[str] = []
+        for vals in skills_block.values():
+            if isinstance(vals, list):
+                for s in vals:
+                    t = str(s).strip()
+                    if t and t.lower() not in never and t.lower() not in used:
+                        fallback_skills.append(t)
+                        used.add(t.lower())
+                        if len(fallback_skills) >= max_per_group:
+                            break
+            if len(fallback_skills) >= max_per_group:
+                break
+        if fallback_skills:
+            lines.append({"label": "Technical Skills", "items": ", ".join(fallback_skills)})
 
     return lines[:max_groups]
 
@@ -294,16 +320,41 @@ def _rank_items_with_reasons(
     return [(idx, reason) for _, idx, reason in scored]
 
 
-def _select_cert_indices(profile: dict[str, Any], track_id: str, limit: int = 3) -> list[int]:
+def _select_cert_indices(
+    profile: dict[str, Any],
+    track_id: str,
+    jd_text: str = "",
+    matched_low: set[str] | None = None,
+    limit: int = 3,
+) -> list[int]:
+    """Rank certificates by JD relevance (track match + skill/keyword overlap) and OMIT irrelevant ones."""
     raw_certs = profile.get("certifications") or []
-    matched: list[int] = []
-    others: list[int] = []
+    jd_words = {
+        w for w in re.findall(r"[a-z0-9+#]{3,}", (jd_text or "").lower())
+        if w not in JD_KEYWORD_STOPWORDS
+    }
+    m_low = matched_low or set()
+    scored: list[tuple[int, int]] = []
     for idx, c in enumerate(raw_certs):
-        if isinstance(c, dict) and track_id and track_id in (c.get("tracks") or []):
-            matched.append(idx)
+        if isinstance(c, dict):
+            name = str(c.get("name") or "")
+            tracks = [str(t).lower() for t in (c.get("tracks") or [])]
         else:
-            others.append(idx)
-    return matched[:limit] if matched else others[:limit]
+            name = str(c or "")
+            tracks = []
+        if not name.strip():
+            continue
+        score = 0
+        if track_id and track_id.lower() in tracks:
+            score += 3
+        name_words = {w for w in re.findall(r"[a-z0-9+#]{3,}", name.lower()) if w not in JD_KEYWORD_STOPWORDS}
+        score += len(name_words & jd_words) * 2
+        if any(sk in name.lower() for sk in m_low if len(sk) >= 3):
+            score += 2
+        if score > 0:
+            scored.append((score, idx))
+    scored.sort(key=lambda x: (x[0], -x[1]), reverse=True)
+    return [idx for _, idx in scored[:limit]]
 
 
 def build_tailoring_draft(
@@ -333,13 +384,34 @@ def build_tailoring_draft(
     if not selected_exp_indices and ranked_exp:
         selected_exp_indices = [ranked_exp[0][0]]
 
+    # Rank projects by JD relevance and omit irrelevant ones (keep top 1 only if zero match)
     proj_list = profile.get("projects") or []
     ranked_proj = _rank_items_with_reasons(proj_list, effective_track_id, matched_low, jd_text)
     proj_reasons = {idx: r for idx, r in ranked_proj}
-    selected_proj_indices = [idx for idx, _r in ranked_proj[:3]]
+    relevant_proj_indices = [
+        idx for idx, r in ranked_proj[:3] if r != "no direct JD overlap"
+    ]
+    selected_proj_indices = relevant_proj_indices if relevant_proj_indices else [idx for idx, _r in ranked_proj[:1]]
 
-    selected_cert_indices = _select_cert_indices(profile, effective_track_id, limit=3)
-    skill_lines = build_default_skill_lines(profile, matched, track, extra_skills=extra_skills)
+    # Collect EVERY skill used in selected items so the Skills section stays grounded in the PDF
+    selected_item_skills: list[str] = []
+    for ei in selected_exp_indices:
+        for sk in (exp_list[ei].get("tech") or []):
+            selected_item_skills.append(str(sk))
+    for pi in selected_proj_indices:
+        for sk in (proj_list[pi].get("tech") or []):
+            selected_item_skills.append(str(sk))
+
+    selected_cert_indices = _select_cert_indices(
+        profile, effective_track_id, jd_text=jd_text, matched_low=matched_low, limit=3
+    )
+    skill_lines = build_default_skill_lines(
+        profile,
+        matched,
+        track,
+        extra_skills=extra_skills,
+        selected_item_skills=selected_item_skills,
+    )
 
     return {
         "track_id": effective_track_id,
@@ -495,71 +567,96 @@ def generate_tailored_pdf(
         bulletIndent=3, spaceAfter=1.2, textColor=BODY,
     )
 
-    story: list[Any] = []
-    story.append(Paragraph(escape(str(identity.get("full_name", "Your Name"))), name_style))
-    if headline:
-        story.append(Paragraph(escape(headline), headline_style))
+    def _build_with_bullet_limit(bullet_limit: int) -> int:
+        doc = SimpleDocTemplate(
+            str(out_path),
+            pagesize=A4,
+            leftMargin=left_margin,
+            rightMargin=right_margin,
+            topMargin=0.38 * inch,
+            bottomMargin=0.34 * inch,
+            title=f"{identity.get('full_name', 'Resume')} - {headline}",
+        )
+        story: list[Any] = []
+        story.append(Paragraph(escape(str(identity.get("full_name", "Your Name"))), name_style))
+        if headline:
+            story.append(Paragraph(escape(headline), headline_style))
 
-    contact_parts = [identity.get("location", ""), identity.get("phone", ""), identity.get("email", "")]
-    link_parts = [_short_url(identity.get("linkedin", "")), _short_url(identity.get("github", ""))]
-    contact_line = "  |  ".join(escape(str(p).strip()) for p in contact_parts if str(p).strip())
-    link_line = "  |  ".join(escape(str(p).strip()) for p in link_parts if str(p).strip())
-    if contact_line:
-        story.append(Paragraph(contact_line, ParagraphStyle("MetaTight", parent=meta_style, spaceAfter=1)))
-    if link_line:
-        story.append(Paragraph(link_line, meta_style))
+        contact_parts = [identity.get("location", ""), identity.get("phone", ""), identity.get("email", "")]
+        link_parts = [_short_url(identity.get("linkedin", "")), _short_url(identity.get("github", ""))]
+        contact_line = "  |  ".join(escape(str(p).strip()) for p in contact_parts if str(p).strip())
+        link_line = "  |  ".join(escape(str(p).strip()) for p in link_parts if str(p).strip())
+        if contact_line:
+            story.append(Paragraph(contact_line, ParagraphStyle("MetaTight", parent=meta_style, spaceAfter=1)))
+        if link_line:
+            story.append(Paragraph(link_line, meta_style))
 
-    def add_section(title: str) -> None:
-        story.append(Paragraph(escape(title.upper()), section_style))
-        story.append(HRFlowable(width="100%", thickness=0.9, color=accent_color, spaceAfter=3.5))
+        def add_section(title: str) -> None:
+            story.append(Paragraph(escape(title.upper()), section_style))
+            story.append(HRFlowable(width="100%", thickness=0.9, color=accent_color, spaceAfter=3.5))
 
-    if summary_text:
-        add_section("Summary")
-        story.append(Paragraph(escape(summary_text), body_style))
+        if summary_text:
+            add_section("Summary")
+            story.append(Paragraph(escape(summary_text), body_style))
 
-    if skill_lines:
-        add_section("Technical Skills")
-        for sl in skill_lines:
-            story.append(Paragraph(f"<b>{escape(sl['label'])}:</b> {escape(sl['items'])}", body_style))
+        if skill_lines:
+            add_section("Technical Skills")
+            for sl in skill_lines:
+                story.append(Paragraph(f"<b>{escape(sl['label'])}:</b> {escape(sl['items'])}", body_style))
 
-    if chosen_exp:
-        add_section("Experience")
-        for exp in chosen_exp:
-            left = f"{escape(str(exp.get('role', '')))} — <font color='#475569'>{escape(str(exp.get('company', '')))}</font>"
-            right = escape(str(exp.get("duration", "")))
-            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.28))
-            for bullet in exp.get("bullets", [])[:2]:
-                b_txt = str(bullet.get("text", "") if isinstance(bullet, dict) else bullet).strip()
-                if b_txt:
+        if chosen_exp:
+            add_section("Experience")
+            for exp in chosen_exp:
+                left = f"{escape(str(exp.get('role', '')))} — <font color='#475569'>{escape(str(exp.get('company', '')))}</font>"
+                right = escape(str(exp.get("duration", "")))
+                story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.28))
+                for bullet in exp.get("bullets", [])[:bullet_limit]:
+                    b_txt = str(bullet.get("text", "") if isinstance(bullet, dict) else bullet).strip()
+                    if b_txt:
+                        story.append(Paragraph(f"• {escape(b_txt)}", bullet_style))
+
+        if chosen_proj:
+            add_section("Projects")
+            for proj in chosen_proj:
+                left = escape(str(proj.get("name", "Project")))
+                short_link = _short_url(str(proj.get("link", "")))
+                right = f"<a href='{escape(str(proj.get('link', '')))}' color='#1e3a8a'>{escape(short_link)}</a>" if short_link else ""
+                story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.40))
+                tech = ", ".join(str(t) for t in proj.get("tech", [])[:7] if str(t).strip().lower() not in never)
+                if tech:
+                    story.append(Paragraph(escape(tech), tech_line_style))
+                for b_txt in select_best_bullets(proj, job, limit=bullet_limit):
                     story.append(Paragraph(f"• {escape(b_txt)}", bullet_style))
 
-    if chosen_proj:
-        add_section("Projects")
-        for proj in chosen_proj:
-            left = escape(str(proj.get("name", "Project")))
-            short_link = _short_url(str(proj.get("link", "")))
-            right = f"<a href='{escape(str(proj.get('link', '')))}' color='#1e3a8a'>{escape(short_link)}</a>" if short_link else ""
-            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.40))
-            tech = ", ".join(str(t) for t in proj.get("tech", [])[:7] if str(t).strip().lower() not in never)
-            if tech:
-                story.append(Paragraph(escape(tech), tech_line_style))
-            for b_txt in select_best_bullets(proj, job, limit=2):
-                story.append(Paragraph(f"• {escape(b_txt)}", bullet_style))
+        education = profile.get("education") or []
+        if education:
+            add_section("Education")
+            for edu in education[:2]:
+                left = f"{escape(str(edu.get('degree', '')))} — <font color='#475569'>{escape(str(edu.get('institution', '')))}</font>"
+                right = escape(" | ".join(p for p in [str(edu.get("year", "")).strip(), str(edu.get("score", "")).strip()] if p))
+                story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.36))
 
-    education = profile.get("education") or []
-    if education:
-        add_section("Education")
-        for edu in education[:2]:
-            left = f"{escape(str(edu.get('degree', '')))} — <font color='#475569'>{escape(str(edu.get('institution', '')))}</font>"
-            right = escape(" | ".join(p for p in [str(edu.get("year", "")).strip(), str(edu.get("score", "")).strip()] if p))
-            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.36))
+        if chosen_certs:
+            add_section("Certifications")
+            for c in chosen_certs:
+                if c.strip():
+                    story.append(Paragraph(f"• {escape(c.strip())}", bullet_style))
 
-    if chosen_certs:
-        add_section("Certifications")
-        for c in chosen_certs:
-            if c.strip():
-                story.append(Paragraph(f"• {escape(c.strip())}", bullet_style))
+        story.append(Spacer(1, 2))
+        doc.build(story)
+        try:
+            from pypdf import PdfReader
+            return len(PdfReader(str(out_path)).pages)
+        except Exception:
+            return 1
 
-    story.append(Spacer(1, 2))
-    doc.build(story)
+    # Try filling spare page space with a 3rd approved bullet per item if it stays strictly 1 page!
+    has_third_bullet = any(len(p.get("bullets") or []) >= 3 for p in chosen_proj) or any(
+        len(e.get("bullets") or []) >= 3 for e in chosen_exp
+    )
+    if has_third_bullet:
+        pages_3 = _build_with_bullet_limit(3)
+        if pages_3 <= 1:
+            return out_path
+    _build_with_bullet_limit(2)
     return out_path

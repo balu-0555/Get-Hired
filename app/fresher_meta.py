@@ -36,8 +36,13 @@ BRANCH_PATTERNS: dict[str, re.Pattern[str]] = {
     label: re.compile(pat, re.IGNORECASE) for label, pat in BRANCH_PATTERNS_RAW.items()
 }
 
+# Linear, backtracking-free service bond regex (replaces slow .{0,40}...{0,40})
 BOND_RE = re.compile(
-    r"([^.!?\n]{0,40}\b(?:\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond|(?:service|employment|training|mandatory)\s+(?:bond|agreement)|bond\s*(?:[:\-–]|of|for)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?|months?))\b[^.!?\n]{0,40})",
+    r"\b(?:"
+    r"\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)\s+(?:service\s+|employment\s+|training\s+)?bond"
+    r"|(?:service|employment|training|mandatory)\s+(?:bond|agreement)"
+    r"|bond\s*(?:[:\-–]|of|for)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?|months?)"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -322,13 +327,15 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
     elif _NO_BACKLOGS_RE.search(low):
         backlogs = "No backlogs"
 
-    # Service bond / agreement
+    # Service bond / agreement (linear regex, return surrounding clean sentence snippet)
     service_bond = ""
     bm = BOND_RE.search(text)
     if bm:
-        snippet = _clean_text(bm.group(1))
+        start = max(0, bm.start() - 35)
+        end = min(len(text), bm.end() + 35)
+        snippet = _clean_text(text[start:end].split("\n")[0] if "\n" in text[start:bm.start()] else text[start:end])
         if not _NO_BOND_RE.search(snippet):
-            service_bond = snippet[:100]
+            service_bond = _clean_text(bm.group(0))[:100]
 
     # Stipend / CTC (skip lines discussing registration/upfront fees so a scam fee is never shown as pay!)
     compensation = ""

@@ -841,6 +841,7 @@ def test_six_polish_fixes():
 
 def test_step2_resume_content_rules():
     import asyncio
+    import re
     from app.ollama_client import generate_tailored_summary
     from app.resume_pdf import build_default_skill_lines, choose_track_for_job, select_best_bullets
 
@@ -885,7 +886,7 @@ def test_step2_resume_content_rules():
     assert len(qa_bullets) == 2
     assert any("Playwright" in b for b in qa_bullets)
 
-    # 4. Summary: 3 sentences (education, strongest evidence, target role), NO skill lists, NO target company
+    # 4. Summary: NO degree, NO CGPA, NO filler; includes one concrete numeric fact + target role, NO target company
     s, used_ai = asyncio.run(
         generate_tailored_summary(
             {"title": "Backend Engineer", "company": "SecretTargetCorp", "matched_skills": ["FastAPI", "PostgreSQL"]},
@@ -898,10 +899,11 @@ def test_step2_resume_content_rules():
     )
     assert used_ai is False
     assert "SecretTargetCorp" not in s
-    assert "B.Tech CS" in s
+    assert "B.Tech CS" not in s
+    assert "cgpa" not in s.lower()
     assert "DemoCorp" in s
     assert "Backend Engineer" in s
-    assert s.count(".") >= 3
+    assert re.search(r"\d+", s)
 
 
 def test_theme_switch_and_persistence_markup():
@@ -1351,6 +1353,138 @@ def test_rules_version_and_startup_auto_rescore(tmp_path: Path, monkeypatch):
         h2 = conn.execute("SELECT score_hash FROM jobs WHERE external_id = 'legacy_1'").fetchone()[0]
     assert h2.startswith("v2:")
     assert h2 != h1
+
+
+def test_m1_core_resume_two_pdfs_and_bond_speed(tmp_path: Path, monkeypatch):
+    import asyncio
+    import re
+    import time
+    from pypdf import PdfReader
+    from app.fresher_meta import BOND_RE
+    from app.ollama_client import generate_tailored_summary
+    from app.resume_pdf import build_tailoring_draft, generate_tailored_pdf
+
+    exports_dir = tmp_path / "exports"
+    exports_dir.mkdir()
+    monkeypatch.setattr("app.resume_pdf.EXPORTS_DIR", exports_dir)
+
+    # 100% fake sample profile (zero personal data)
+    fake_profile = {
+        "identity": {
+            "full_name": "Alex Rivera",
+            "email": "alex.rivera@example.com",
+            "phone": "+1-555-0100",
+            "location": "Sample City",
+            "linkedin": "https://linkedin.com/in/alex-rivera-demo",
+            "github": "https://github.com/alex-rivera-demo",
+        },
+        "core_skills": ["Python", "SQL", "Git"],
+        "never_on_resumes": ["PHP"],
+        "skills": {
+            "languages": ["Python", "SQL", "Bash"],
+            "cloud_and_ml": ["Docker", "Kubernetes", "CI/CD", "MLflow", "PyTorch"],
+            "support_and_ops": ["Linux", "TCP/IP", "Troubleshooting", "Ticketing Systems"],
+        },
+        "role_tracks": [
+            {"id": "support", "name": "IT Support Engineer", "title_keywords": ["support", "helpdesk", "desktop"], "core_skills": ["Linux", "Troubleshooting", "TCP/IP"]},
+            {"id": "mlops", "name": "MLOps Engineer", "title_keywords": ["mlops", "ml", "devops"], "core_skills": ["Docker", "Kubernetes", "MLflow"]},
+        ],
+        "education": [{"degree": "B.S. Computer Science", "institution": "Sample University", "year": "2026", "score": "GPA 3.8/4.0"}],
+        "experience": [
+            {
+                "role": "IT Operations Intern",
+                "company": "Northwind Demo Systems",
+                "duration": "2025–2026",
+                "tracks": ["support"],
+                "tech": ["Linux", "TCP/IP", "Troubleshooting"],
+                "bullets": [
+                    "Resolved 120+ hardware and network tickets with 96% SLA compliance.",
+                    "Automated workstation imaging scripts cutting setup time by 45%.",
+                    "Documented 25 recurring troubleshooting runbooks for onboarding staff.",
+                ],
+            }
+        ],
+        "projects": [
+            {
+                "name": "ModelDeploy Pipeline",
+                "link": "https://github.com/alex-rivera-demo/modeldeploy",
+                "tracks": ["mlops"],
+                "tech": ["Python", "Docker", "Kubernetes", "MLflow"],
+                "bullets": [
+                    {"text": "Containerized inference APIs serving 1,200 req/min on Kubernetes.", "themes": ["backend", "data"]},
+                    {"text": "Tracked 40+ training experiments with MLflow and automated CI/CD deploys.", "themes": ["data", "testing"]},
+                    {"text": "Reduced model rollout latency by 60% using canary deployments.", "themes": ["backend"]},
+                ],
+            },
+            {
+                "name": "NetDiag CLI",
+                "link": "https://github.com/alex-rivera-demo/netdiag",
+                "tracks": ["support"],
+                "tech": ["Python", "Linux", "TCP/IP"],
+                "bullets": [
+                    {"text": "Diagnosed DNS and packet-loss faults 3x faster across 50 test hosts.", "themes": ["support"]},
+                    {"text": "Exported CSV incident summaries for shift handoffs.", "themes": ["support"]},
+                    {"text": "Added exit-code alerts for automated cron health checks.", "themes": ["support"]},
+                ],
+            },
+        ],
+        "certifications": [
+            {"name": "Linux Support Fundamentals", "tracks": ["support"]},
+            {"name": "Cloud ML Operations Associate", "tracks": ["mlops"]},
+            {"name": "Unrelated Bakery Certificate", "tracks": ["culinary"]},
+        ],
+    }
+
+    jobs = [
+        {
+            "id": 101,
+            "title": "Support Engineer (Entry-Level)",
+            "company": "Contoso Demo",
+            "description": "Linux troubleshooting, TCP/IP networking, ticketing systems, shift support.",
+            "matched_skills": ["Linux", "TCP/IP", "Troubleshooting"],
+        },
+        {
+            "id": 102,
+            "title": "MLOps Engineer (New Grad)",
+            "company": "Fabrikam Demo",
+            "description": "Docker, Kubernetes, MLflow, Python CI/CD pipelines for ML serving.",
+            "matched_skills": ["Docker", "Kubernetes", "MLflow", "Python"],
+        },
+    ]
+
+    for job in jobs:
+        draft = build_tailoring_draft(job, fake_profile)
+        assert draft["skill_lines"], "Skills section must never be empty"
+        assert len(draft["skill_lines"]) <= 4
+        # Irrelevant certification (index 2) must be omitted
+        assert 2 not in draft["selected_certifications"]
+
+        chosen_exp = [fake_profile["experience"][i] for i in draft["selected_experience"]]
+        chosen_proj = [fake_profile["projects"][i] for i in draft["selected_projects"]]
+        summary, _ = asyncio.run(
+            generate_tailored_summary(
+                job, fake_profile, headline=draft["headline"], use_ollama=False,
+                selected_experience=chosen_exp, selected_projects=chosen_proj,
+            )
+        )
+        # Summary must have NO degree, NO GPA/CGPA, and MUST contain a concrete numeric fact
+        assert "B.S." not in summary and "GPA" not in summary and "CGPA" not in summary
+        assert re.search(r"\d+", summary), f"Expected concrete number in summary: {summary}"
+
+        pdf_path = generate_tailored_pdf(
+            job, fake_profile, overrides={**draft, "summary": summary}
+        )
+        reader = PdfReader(str(pdf_path))
+        assert len(reader.pages) == 1, f"{job['title']} PDF exceeded 1 page"
+        extracted = reader.pages[0].extract_text() or ""
+        assert "TECHNICAL SKILLS" in extracted.upper()
+
+    # Rewritten BOND_RE must be fast and accurate even on long non-matching text
+    t0 = time.perf_counter()
+    assert BOND_RE.search("Candidates must sign a 2 year service bond.")
+    assert BOND_RE.search("Bond: 18 months.")
+    assert BOND_RE.search("x" * 20000) is None
+    assert (time.perf_counter() - t0) < 0.05
 
 
 def test_api_end_to_end(tmp_path: Path, monkeypatch):
