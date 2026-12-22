@@ -782,6 +782,63 @@ def test_studio_summary_reasons_html_and_sparse_score():
     assert m_sparse["match_score"] < 100.0
 
 
+def test_six_polish_fixes():
+    from app.eligibility import classify_seniority
+    from app.main import ManualJobRequest
+    from app.ollama_client import verify_summary_facts
+    from app.resume_pdf import build_tailoring_draft
+    from app.sources.base import strip_html
+
+    # 1. verify_summary_facts rejects ANY mention of target company (with or without "Inc.", case-insensitive)
+    prof_with_internship = _fixture_profile()
+    assert prof_with_internship["experience"]  # ensure profile has an internship
+    for summary in [
+        "Seeking a role at Acme Corp Inc.",
+        "Excited to join acme corp as a QA engineer.",
+        "Targeting ACME CORP for automation work.",
+    ]:
+        ok, reason = verify_summary_facts(summary, prof_with_internship, company="Acme Corp Inc.")
+        assert ok is False, f"Should reject mentioning target company: {summary}"
+        assert "company" in reason.lower()
+
+    # 2. ManualJobRequest defaults remote_flag to False
+    req = ManualJobRequest(title="QA Intern", company="Demo")
+    assert req.remote_flag is False
+
+    # 3. Seniority derives from required years (never "fresher (8+ yrs)")
+    sen, yrs = classify_seniority("Junior QA Intern", "Requires 8+ years of experience in automation.")
+    assert sen == "senior"
+    assert yrs == 8
+    sen_mid, yrs_mid = classify_seniority("Associate Developer", "Experience: 4 years.")
+    assert sen_mid == "mid"
+    assert yrs_mid == 4
+
+    # 5. strip_html drops <script> and <style> contents completely & removes blank lines between bullets
+    cleaned = strip_html(
+        "<style>body{color:red}</style>"
+        "<p>Overview</p>"
+        "<ul><li>Item 1</li>\n\n<li>Item 2</li></ul>"
+        "<script>window.evil='BAD_TOKEN'</script>"
+    )
+    assert "color:red" not in cleaned
+    assert "BAD_TOKEN" not in cleaned
+    assert "• Item 1\n• Item 2" in cleaned
+
+    # 6. Stop-words excluded from "JD keywords" in Resume Studio reasons
+    draft = build_tailoring_draft(
+        {
+            "title": "Real Work With Time",
+            "description": "real time work with and for the team",
+            "matched_skills": ["Playwright"],
+        },
+        prof_with_internship,
+        track_id="qa",
+    )
+    all_reasons = " ".join(draft["project_reasons"].values()) + " " + " ".join(draft["experience_reasons"].values())
+    for sw in ("with", "real", "for", "and", "the"):
+        assert f"JD keywords: {sw}" not in all_reasons
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

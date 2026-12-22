@@ -267,23 +267,23 @@ async function saveProfile() {
 function formatPayOnce(salary, comp) {
   const raw = String(salary || "").trim();
   const fallback = String(comp || "").trim();
-  if (raw) {
-    // Collapse "INR 12000.0-12000.0" -> "₹12,000" (and tidy ranges)
-    const m = raw.match(/^(INR|₹|Rs\.?)\s*([\d,.]+)\s*[-–]\s*([\d,.]+)$/i);
-    if (m) {
-      const a = Math.round(parseFloat(m[2].replace(/,/g, "")));
-      const b = Math.round(parseFloat(m[3].replace(/,/g, "")));
-      const sym = "₹";
-      if (!Number.isNaN(a) && !Number.isNaN(b)) {
-        const suffix = (a <= 100000 && /per\s+month|\/mo|p\.?m/i.test(fallback)) ? "/mo" : "";
-        return a === b
-          ? `${sym}${a.toLocaleString("en-IN")}${suffix}`
-          : `${sym}${a.toLocaleString("en-IN")}–${sym}${b.toLocaleString("en-IN")}${suffix}`;
-      }
+  const src = raw || fallback;
+  if (!src) return "";
+
+  const m = raw.match(/^(INR|₹|Rs\.?)\s*([\d,.]+)\s*[-–]\s*([\d,.]+)$/i);
+  if (m) {
+    const a = Math.round(parseFloat(m[2].replace(/,/g, "")));
+    const b = Math.round(parseFloat(m[3].replace(/,/g, "")));
+    if (!Number.isNaN(a) && !Number.isNaN(b)) {
+      const isMonthly = /per\s+month|\/mo|p\.?m/i.test(fallback) || (a > 0 && a <= 80000);
+      const isYearly = /per\s+year|\/yr|p\.?a\.?|lpa|annum/i.test(fallback) || a >= 150000;
+      const unit = isMonthly && !isYearly ? " / month" : (isYearly ? " / year" : "");
+      return a === b
+        ? `₹${a.toLocaleString("en-IN")}${unit}`
+        : `₹${a.toLocaleString("en-IN")}–₹${b.toLocaleString("en-IN")}${unit}`;
     }
-    return raw;
   }
-  return fallback;
+  return src;
 }
 
 function formatSkillScore(job) {

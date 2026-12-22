@@ -22,13 +22,26 @@ _CLAIM_STOP_PHRASES = [
 ]
 
 
+_COMPANY_SUFFIX_RE = re.compile(
+    r"[\s,]+(?:inc\.?|ltd\.?|pvt\.?\s*ltd\.?|pvt\.?|llc\.?|corp\.?|corporation|co\.?|llp\.?|gmbh)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_company_name(name: str) -> str:
+    cleaned = (name or "").strip()
+    for _ in range(2):
+        cleaned = _COMPANY_SUFFIX_RE.sub("", cleaned).strip()
+    return cleaned.lower()
+
+
 def verify_summary_facts(
     summary: str,
     profile: dict[str, Any],
     company: str = "",
 ) -> tuple[bool, str]:
     """Reject LLM summaries that claim tasks/roles/skills not backed by the verified profile
-    or imply the candidate already worked at the target company.
+    or mention the target company name at all (with or without suffixes like 'Inc.').
     """
     s_low = (summary or "").lower()
     if not s_low.strip():
@@ -36,12 +49,12 @@ def verify_summary_facts(
 
     profile_blob = str(profile).lower()
 
-    # Never imply the candidate already worked at the target company
-    comp_low = (company or "").strip().lower()
-    if comp_low and len(comp_low) >= 3 and comp_low not in profile_blob:
-        if re.search(rf"\b(?:at|with|for|from)\s+{re.escape(comp_low)}\b", s_low):
-            if not re.search(rf"\b(?:targeting|applying|seeking|interested\s+in|join|joining)\b.{{0,45}}\b{re.escape(comp_low)}\b", s_low):
-                return False, f"implies past experience at target company '{company}'"
+    # Never mention the target company name in a resume summary (case-insensitive, with or without Inc./Ltd./etc.)
+    comp_raw = (company or "").strip().lower()
+    comp_core = _normalize_company_name(company)
+    for variant in {comp_raw, comp_core}:
+        if variant and len(variant) >= 3 and re.search(rf"\b{re.escape(variant)}\b", s_low):
+            return False, f"mentions target company '{company}'"
 
     # Check common invented task claims (e.g., "including desktop support tasks")
     for phrase in _CLAIM_STOP_PHRASES:

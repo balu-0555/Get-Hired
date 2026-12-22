@@ -28,24 +28,31 @@ def strip_html(text: str) -> str:
     # Unescape first so HTML-encoded tags (e.g. &lt;p&gt;) are handled properly.
     cleaned = unescape(text)
     cleaned = unescape(cleaned)
+    # Drop <script> and <style> elements along with their contents completely.
+    cleaned = re.sub(r"<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", " ", cleaned, flags=re.IGNORECASE | re.DOTALL)
     # Convert HTML structure to plain-text line breaks & bullets BEFORE stripping tags.
     cleaned = re.sub(r"<\s*br\s*/?\s*>", "\n", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"<\s*li\b[^>]*>", "\n• ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"<\s*/\s*(?:p|div|li|h[1-6]|tr|ul|ol|section|article)\s*>", "\n", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"<\s*h[1-6]\b[^>]*>", "\n\n", cleaned, flags=re.IGNORECASE)
     cleaned = TAG_RE.sub("", cleaned)
-    # Collapse horizontal whitespace inside each line while keeping meaningful newlines.
-    lines = [re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in cleaned.split("\n")]
+    # Collapse horizontal whitespace inside each line while keeping meaningful newlines
+    # and removing blank lines between consecutive bullet items.
+    raw_lines = [re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in cleaned.split("\n")]
     out_lines: list[str] = []
-    prev_blank = False
-    for ln in lines:
+    for i, ln in enumerate(raw_lines):
         if not ln:
-            if not prev_blank and out_lines:
+            prev_is_bullet = bool(out_lines and out_lines[-1].startswith("• "))
+            next_non_empty = next((x for x in raw_lines[i + 1 :] if x), "")
+            next_is_bullet = next_non_empty.startswith("• ")
+            if prev_is_bullet and next_is_bullet:
+                continue
+            if out_lines and out_lines[-1] != "":
                 out_lines.append("")
-            prev_blank = True
         else:
             out_lines.append(ln)
-            prev_blank = False
+    while out_lines and out_lines[-1] == "":
+        out_lines.pop()
     return "\n".join(out_lines).strip()
 
 

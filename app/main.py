@@ -94,7 +94,7 @@ class ManualJobRequest(BaseModel):
     location: str = "Remote"
     url: str = ""
     description: str = ""
-    remote_flag: bool = True
+    remote_flag: bool = False
     visa_flag: bool = False
     salary: str = ""
 

@@ -340,20 +340,21 @@ def classify_seniority(title: str, description: str) -> tuple[str, int | None]:
     desc_low = (description or "").lower()
     years = extract_years_required(f"{title}\n{description}")
 
+    # Always let explicit required years override title words so we never show "fresher (8+ yrs)"!
+    if years is not None:
+        if years >= 5:
+            return "senior", years
+        if years >= 3:
+            return "mid", years
+        if years >= 2:
+            return "junior", years
+        return "fresher", years
+
     if any(re.search(p, title_low) for p in FRESHER_TITLE_PATTERNS):
-        return "fresher", years if years is not None else 0
+        return "fresher", 0
 
     if any(re.search(p, title_low) for p in SENIOR_TITLE_PATTERNS):
-        return "senior", years
-
-    if years is not None:
-        if years <= 1:
-            return "fresher", years
-        if years <= 2:
-            return "junior", years
-        if years <= 4:
-            return "mid", years
-        return "senior", years
+        return "senior", None
 
     if re.search(r"\b(0\s*-\s*1|0\s*-\s*2|freshers?\s+(?:welcome|can\s+apply)|no\s+prior\s+experience)\b", desc_low):
         return "fresher", 0

@@ -145,8 +145,23 @@ def build_default_skill_lines(
     return lines
 
 
+JD_KEYWORD_STOPWORDS = {
+    "with", "real", "for", "and", "the", "from", "that", "this", "using", "into",
+    "your", "will", "have", "been", "more", "such", "also", "than", "very", "like",
+    "work", "time", "well", "good", "team", "role", "over", "most", "some", "each",
+    "both", "only", "just", "need", "able", "make", "used", "base", "based", "layer",
+    "self", "end", "high", "low", "new", "all", "are", "was", "were", "can", "our",
+    "you", "its", "not", "but", "per", "via", "about", "after", "before", "under",
+    "while", "where", "when", "which", "who", "what", "build", "built", "develop",
+    "center", "command", "market", "serving", "suite", "walkthrough", "domain",
+}
+
+
 def _score_and_explain_item(item: dict[str, Any], track_id: str, matched_low: set[str], jd_text: str) -> tuple[tuple[int, int, int], str]:
-    jd_words = set(re.findall(r"[a-z0-9+#]{3,}", (jd_text or "").lower()))
+    jd_words = {
+        w for w in re.findall(r"[a-z0-9+#]{3,}", (jd_text or "").lower())
+        if w not in JD_KEYWORD_STOPWORDS
+    }
     generic = {"sql", "git", "github", "python", "linux", "windows", "html", "css"}
 
     tracks = item.get("tracks") or []
@@ -154,7 +169,10 @@ def _score_and_explain_item(item: dict[str, Any], track_id: str, matched_low: se
     tech_list = [str(t) for t in item.get("tech", [])]
     matched_tech = [t for t in tech_list if t.lower() in matched_low]
     specific_overlap = len([t for t in matched_tech if t.lower() not in generic])
-    name_words = set(re.findall(r"[a-z0-9]{4,}", f"{item.get('name', '')} {item.get('role', '')}".lower()))
+    name_words = {
+        w for w in re.findall(r"[a-z0-9]{4,}", f"{item.get('name', '')} {item.get('role', '')}".lower())
+        if w not in JD_KEYWORD_STOPWORDS
+    }
     jd_title_hits = sorted(name_words & jd_words)
 
     parts: list[str] = []
