@@ -211,23 +211,30 @@ SKILL_CATALOG: dict[str, list[str]] = {
 }
 
 
+# Precompile all skill patterns ONCE at module load so extract_skills_from_text never thrashes Python's 512-entry re cache
+_CASE_SENSITIVE_SKILLS = {"React", "Microsoft Excel", "Express"}
+_SKILL_RX: list[tuple[str, bool, list[re.Pattern[str]]]] = []
+for _skill, _patterns in SKILL_CATALOG.items():
+    if _skill in _CASE_SENSITIVE_SKILLS:
+        _compiled = [
+            re.compile(_p, 0 if ("React" in _p or "Excel" in _p or "Express" in _p) else re.IGNORECASE)
+            for _p in _patterns
+        ]
+        _SKILL_RX.append((_skill, True, _compiled))
+    else:
+        _combined = "(?:" + "|".join(_patterns) + ")"
+        _SKILL_RX.append((_skill, False, [re.compile(_combined)]))
+
+
 def extract_skills_from_text(text: str) -> list[str]:
     raw = text or ""
+    if not raw:
+        return []
     low = raw.lower()
     found: list[str] = []
-    # Case-sensitive patterns (disambiguates capitalized React/Excel in skill lists from verbs "react quickly"/"excel in a team")
-    case_sensitive_skills = {"React", "Microsoft Excel", "Express"}
-    for skill, patterns in SKILL_CATALOG.items():
-        if skill in case_sensitive_skills:
-            hit = False
-            for pat in patterns:
-                flags = 0 if ("React" in pat or "Excel" in pat or "Express" in pat) else re.IGNORECASE
-                if re.search(pat, raw, flags=flags):
-                    hit = True
-                    break
-            if hit:
-                found.append(skill)
-        elif any(re.search(pat, low) for pat in patterns):
+    for skill, is_cs, rxs in _SKILL_RX:
+        hay = raw if is_cs else low
+        if any(rx.search(hay) for rx in rxs):
             found.append(skill)
     return found
 

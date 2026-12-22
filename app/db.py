@@ -78,7 +78,7 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     ensure_dirs()
     path = db_path or DB_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:

@@ -37,13 +37,36 @@ from app.sources.remoteok import fetch_remoteok
 from app.sources.remotive import fetch_remotive
 
 VALID_STATUSES = {"new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"}
+# Bump RULES_VERSION whenever eligibility, matching, verdict, fresher_meta, or scam rules change.
+# Startup detects stale hashes and triggers a background re-score automatically.
+RULES_VERSION = "1"
+
+
+def _needs_startup_rescore() -> int:
+    """Count jobs missing persisted verdict/score_hash or stamped with an older RULES_VERSION."""
+    prefix = f"v{RULES_VERSION}:"
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) FROM jobs
+            WHERE verdict IS NULL OR verdict = ''
+               OR score_hash IS NULL OR score_hash = ''
+               OR score_hash NOT LIKE ?
+            """,
+            (f"{prefix}%",),
+        ).fetchone()
+    return int(row[0]) if row else 0
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_dirs()
     init_db()
-    load_profile()
+    profile = load_profile()
+    stale_count = _needs_startup_rescore()
+    if stale_count > 0:
+        timing_log.info("startup detected %d jobs needing rescore (RULES_VERSION=%s); starting background rescore", stale_count, RULES_VERSION)
+        _start_background_rescore(profile)
     yield
 
 
@@ -175,6 +198,7 @@ def _build_location_sql(locations_csv: str) -> tuple[str, list[Any]]:
 
 def _profile_score_hash(profile: dict[str, Any]) -> str:
     payload = {
+        "rules_version": RULES_VERSION,
         "preferences": profile.get("preferences") or {},
         "skills": profile.get("skills") or {},
         "core_skills": profile.get("core_skills") or [],
@@ -186,6 +210,7 @@ def _profile_score_hash(profile: dict[str, Any]) -> str:
 
 def _job_score_hash(job: dict[str, Any], prof_hash: str) -> str:
     raw = "|".join([
+        RULES_VERSION,
         prof_hash,
         str(job.get("title") or ""),
         str(job.get("company") or ""),
@@ -195,7 +220,8 @@ def _job_score_hash(job: dict[str, Any], prof_hash: str) -> str:
         str(job.get("salary") or ""),
         str(job.get("description") or ""),
     ])
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+    return f"v{RULES_VERSION}:{digest}"
 
 
 def _enrich_job_record(raw: dict[str, Any], profile: dict[str, Any], prof_hash: str) -> dict[str, Any]:
@@ -260,6 +286,7 @@ _rescore_state: dict[str, Any] = {
 def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None, force: bool = False) -> int:
     t0 = time.perf_counter()
     prof_hash = _profile_score_hash(profile)
+    now = utc_now()
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         total = len(rows)
@@ -274,6 +301,7 @@ def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None, force:
             })
         count = 0
         skipped = 0
+        pending_updates: list[tuple[Any, ...]] = []
         for row in rows:
             if run_id is not None and _rescore_state.get("run_id") != run_id:
                 break
@@ -283,14 +311,48 @@ def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None, force:
                 skipped += 1
                 count += 1
             else:
-                merged = _enrich_job_record(job, profile, prof_hash)
-                upsert_job(conn, merged)
+                m = _enrich_job_record(job, profile, prof_hash)
+                pending_updates.append((
+                    m.get("eligibility_tag", "unclear"),
+                    m.get("eligibility_reason", ""),
+                    m.get("seniority_tag", "unclear"),
+                    m.get("years_required"),
+                    int(bool(m.get("is_eligible", True))),
+                    m.get("best_track_id", ""),
+                    m.get("best_track_name", ""),
+                    float(m.get("match_score", 0.0)),
+                    json.dumps(m.get("matched_skills", [])),
+                    json.dumps(m.get("missing_skills", [])),
+                    str(m.get("verdict") or ""),
+                    str(m.get("verdict_label") or ""),
+                    str(m.get("verdict_reason") or ""),
+                    json.dumps(m.get("fresher_meta") or {}, ensure_ascii=False),
+                    json.dumps(m.get("scam_flags") or [], ensure_ascii=False),
+                    json.dumps(m.get("fresher_checklist") or [], ensure_ascii=False),
+                    str(m.get("score_hash") or ""),
+                    now,
+                    int(job["id"]),
+                ))
                 count += 1
-            if count % 20 == 0 or count == total:
+            if count % 25 == 0 or count == total:
                 with _rescore_lock:
                     _rescore_state["done"] = count
                     _rescore_state["skipped"] = skipped
                     _rescore_state["percent"] = int(round((count / total) * 100)) if total else 100
+        if pending_updates:
+            conn.executemany(
+                """
+                UPDATE jobs SET
+                    eligibility_tag = ?, eligibility_reason = ?, seniority_tag = ?,
+                    years_required = ?, is_eligible = ?, best_track_id = ?,
+                    best_track_name = ?, match_score = ?, matched_skills = ?,
+                    missing_skills = ?, verdict = ?, verdict_label = ?,
+                    verdict_reason = ?, fresher_meta_json = ?, scam_flags_json = ?,
+                    fresher_checklist_json = ?, score_hash = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                pending_updates,
+            )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     with _rescore_lock:
         if run_id is None or _rescore_state.get("run_id") == run_id:

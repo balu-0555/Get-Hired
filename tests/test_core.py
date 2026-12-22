@@ -1271,7 +1271,7 @@ def test_perf_persisted_verdicts_counts_location_and_city_dedup(tmp_path: Path, 
                 "india_location", "India", "fresher", 0, 1, "backend", "Backend",
                 75.0, "[]", "[]", "apply" if i % 3 == 0 else "check",
                 "Apply" if i % 3 == 0 else "Check", "ok", "{}", "[]", "[]",
-                "h", "new", "", "", "2026-12-20", "2026-12-20",
+                f"v{main.RULES_VERSION}:bench", "new", "", "", "2026-12-20", "2026-12-20",
             )
             for i in range(1000)
         ]
@@ -1302,6 +1302,55 @@ def test_perf_persisted_verdicts_counts_location_and_city_dedup(tmp_path: Path, 
         assert rs.status_code == 200 and rs.json()["total_jobs"] == 1002
         assert ms_jobs < 300.0, f"/api/jobs too slow for 1000 jobs: {ms_jobs:.2f}ms"
         assert ms_stats < 300.0, f"/api/stats too slow for 1000 jobs: {ms_stats:.2f}ms"
+
+
+def test_rules_version_and_startup_auto_rescore(tmp_path: Path, monkeypatch):
+    import time
+    from app.db import get_conn
+
+    db_file = tmp_path / "rv.db"
+    prof_file = tmp_path / "profile.yaml"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    monkeypatch.setattr("app.profile.PROFILE_PATH", prof_file)
+    monkeypatch.setattr(main, "RULES_VERSION", "1")
+    init_db(db_file)
+
+    # Seed a legacy job with empty verdict and score_hash
+    with get_conn(db_file) as conn:
+        conn.execute(
+            """
+            INSERT INTO jobs (external_id, source, title, company, location, description, created_at)
+            VALUES ('legacy_1', 'manual', 'QA Intern', 'Demo', 'Hyderabad, India', 'Playwright fresher', '2026-12-20')
+            """
+        )
+
+    assert main._needs_startup_rescore() == 1
+
+    # Startup automatically triggers background rescore and populates persisted columns
+    with TestClient(main.app) as client:
+        for _ in range(40):
+            if not client.get("/api/rescore/status").json()["running"]:
+                break
+            time.sleep(0.05)
+        st = client.get("/api/stats").json()
+        lj = client.get("/api/jobs?limit=500").json()
+        assert st["verdict_counts"] == lj["verdict_counts"]
+        assert main._needs_startup_rescore() == 0
+
+    with get_conn(db_file) as conn:
+        h1 = conn.execute("SELECT score_hash FROM jobs WHERE external_id = 'legacy_1'").fetchone()[0]
+    assert h1.startswith("v1:")
+
+    # Bumping RULES_VERSION must force a re-score (skipped == 0)
+    monkeypatch.setattr(main, "RULES_VERSION", "2")
+    assert main._needs_startup_rescore() == 1
+    main._rescore_all_jobs(main.load_profile(), force=False)
+    assert main._rescore_state["skipped"] == 0
+    with get_conn(db_file) as conn:
+        h2 = conn.execute("SELECT score_hash FROM jobs WHERE external_id = 'legacy_1'").fetchone()[0]
+    assert h2.startswith("v2:")
+    assert h2 != h1
 
 
 def test_api_end_to_end(tmp_path: Path, monkeypatch):

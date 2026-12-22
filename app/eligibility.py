@@ -139,6 +139,27 @@ CHECKED_LANGUAGES = [
 ]
 
 
+_REQ_VERBS = r"(?:fluent(?:\s+in)?|proficient(?:\s+in)?|native(?:\s+speaker(?:\s+of)?)?|mandatory|required|must\s+speak|knowledge\s+of|c[12]|b2|spoken\s+and\s+written|strong\s+command\s+of|proficiency\s+in)"
+_NON_ENGLISH_RX: dict[str, list[re.Pattern[str]]] = {
+    lang: [re.compile(p) for p in pats] for lang, pats in NON_ENGLISH_CUES.items()
+}
+_LANG_TITLE_RX: dict[str, re.Pattern[str]] = {
+    lang: re.compile(rf"\b{lang}\s+(?:language|speaker|translator|interpreter|annotator|contributor|writer|reviewer|specialist)\b")
+    for lang in CHECKED_LANGUAGES
+}
+_LANG_P1_RX: dict[str, re.Pattern[str]] = {
+    lang: re.compile(rf"\b{_REQ_VERBS}\s+(?:\w+\s+){{0,2}}{lang}\b")
+    for lang in CHECKED_LANGUAGES
+}
+_LANG_P2_RX: dict[str, re.Pattern[str]] = {
+    lang: re.compile(rf"\b{lang}\s+(?:is\s+)?(?:required|mandatory|essential|must|fluent|proficiency|speaker|language\s+required)\b")
+    for lang in CHECKED_LANGUAGES
+}
+_GERMAN_MARKER_RX = re.compile(r"\((?:m/w/d|w/m/d|d/m/w|m/f/d)\)")
+_FRENCH_MARKER_RX = re.compile(r"\((?:h/f|f/h)\)")
+_BILINGUAL_TITLE_RX = re.compile(r"\bbilingual\b.*\(([^)]+)\)")
+
+
 def detect_language_issue(
     title: str,
     description: str,
@@ -151,13 +172,13 @@ def detect_language_issue(
     title_low = (title or "").lower()
 
     # 1. Title gender markers common in German/French job boards
-    if "german" not in known and re.search(r"\((?:m/w/d|w/m/d|d/m/w|m/f/d)\)", title_low):
+    if "german" not in known and _GERMAN_MARKER_RX.search(title_low):
         return "German job posting (m/w/d)"
-    if "french" not in known and re.search(r"\((?:h/f|f/h)\)", title_low):
+    if "french" not in known and _FRENCH_MARKER_RX.search(title_low):
         return "French job posting (H/F)"
 
     # 1b. Bilingual titles like "Bilingual Project Contributor (Hebrew / English)"
-    bilingual_m = re.search(r"\bbilingual\b.*\(([^)]+)\)", title_low)
+    bilingual_m = _BILINGUAL_TITLE_RX.search(title_low)
     if bilingual_m:
         langs_in_title = [p.strip().split()[0] for p in re.split(r"[/,&+]", bilingual_m.group(1))]
         for lang in langs_in_title:
@@ -168,32 +189,28 @@ def detect_language_issue(
     for lang in CHECKED_LANGUAGES:
         if lang in known:
             continue
-        if re.search(rf"\b{lang}\s+(?:language|speaker|translator|interpreter|annotator|contributor|writer|reviewer|specialist)\b", title_low):
+        if _LANG_TITLE_RX[lang].search(title_low):
             return f"Requires {lang.title()} language"
 
     # 2. Check if the posting text itself is written in a non-English language
-    for lang, patterns in NON_ENGLISH_CUES.items():
+    for lang, rxs in _NON_ENGLISH_RX.items():
         if lang.lower() in known:
             continue
-        strong_hits = len(re.findall(patterns[0], low))
+        strong_hits = len(rxs[0].findall(low))
         if strong_hits >= 2:
             return f"Written in {lang}"
-        if len(patterns) > 1 and strong_hits >= 1:
-            stop_hits = len(re.findall(patterns[1], low))
+        if len(rxs) > 1 and strong_hits >= 1:
+            stop_hits = len(rxs[1].findall(low))
             if stop_hits >= 12:
                 return f"Written in {lang}"
-        if len(patterns) > 1 and len(re.findall(patterns[1], low)) >= 25:
+        if len(rxs) > 1 and len(rxs[1].findall(low)) >= 25:
             return f"Written in {lang}"
 
     # 3. Check explicit language requirement phrases (foreign + regional languages)
-    req_verbs = r"(?:fluent(?:\s+in)?|proficient(?:\s+in)?|native(?:\s+speaker(?:\s+of)?)?|mandatory|required|must\s+speak|knowledge\s+of|c[12]|b2|spoken\s+and\s+written|strong\s+command\s+of|proficiency\s+in)"
     for lang in CHECKED_LANGUAGES:
         if lang in known:
             continue
-        # Patterns like "fluent in French", "German required", "Tamil mandatory", "C1 German"
-        p1 = rf"\b{req_verbs}\s+(?:\w+\s+){{0,2}}{lang}\b"
-        p2 = rf"\b{lang}\s+(?:is\s+)?(?:required|mandatory|essential|must|fluent|proficiency|speaker|language\s+required)\b"
-        if re.search(p1, low) or re.search(p2, low):
+        if _LANG_P1_RX[lang].search(low) or _LANG_P2_RX[lang].search(low):
             return f"Requires {lang.title()} language"
 
     return None
