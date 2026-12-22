@@ -14,7 +14,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -67,6 +67,11 @@
                 <input id="fetch-query" type="text" placeholder="Keyword (e.g. python, qa intern)" class="input flex-1" />
                 <button id="btn-fetch" class="btn btn-primary">Fetch</button>
               </div>
+              <label class="check small mt-xs">
+                <input type="checkbox" id="fetch-expand-tracks" checked />
+                Expand per role track (trainee, GET, associate, apprentice, junior)
+              </label>
+              <div id="fetch-expand-preview" class="muted small mt-xs"></div>
               <div class="source-grid mt-xs">
                 <label class="check small"><input type="checkbox" id="src-remotive" checked /> Remotive</label>
                 <label class="check small"><input type="checkbox" id="src-arbeitnow" checked /> Arbeitnow</label>
@@ -100,6 +105,16 @@
               <span class="muted small">Where:</span>
               <span id="where-chips" class="where-chips"></span>
               <button type="button" id="btn-add-where" class="where-add">+ Add city or state</button>
+            </div>
+
+            <!-- Posting age & sort row -->
+            <div class="row wrap gap-xs" style="align-items:center; margin:4px 0 8px;">
+              <select id="sort-jobs" class="input" style="padding:4px 8px; font-size:12px; width:auto;">
+                <option value="newest">Newest first</option>
+                <option value="match_score">Best match</option>
+              </select>
+              <label class="check small"><input type="checkbox" id="hide-stale-30d" checked /> Hide &gt;30 days</label>
+              <span id="new-since-badge" class="pill-badge pill-good hidden"></span>
             </div>
 
             <!-- Compact Job Card List -->
@@ -376,6 +391,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

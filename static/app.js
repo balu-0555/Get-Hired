@@ -6,6 +6,7 @@ let state = {
   whereFilters: ["Hyderabad", "Bengaluru", "Remote"],
   jobs: [],
   selectedJobId: null,
+  lastVisitIso: null,
 };
 
 const STATUS_OPTIONS = ["new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"];
@@ -345,9 +346,12 @@ function renderJobCard(job) {
   const selected = state.selectedJobId === job.id ? "selected" : "";
   const metaParts = [job.company, job.location || "Remote"];
   if (payText) metaParts.push(payText);
+  if (job.age_label) metaParts.push(job.age_label);
+  const isNew = state.lastVisitIso && job.created_at && job.created_at > state.lastVisitIso;
+  const newTag = isNew ? `<span class="pill-badge pill-good" style="margin-left:6px;">New</span>` : "";
   return `
     <div class="job-card-row ${selected}" onclick="selectJob(${job.id})">
-      <div class="job-card-title">${esc(job.title)}</div>
+      <div class="job-card-title">${esc(job.title)}${newTag}</div>
       <div class="job-card-meta">${esc(metaParts.join(" · "))}</div>
       <span class="pill-badge ${v.cls}">${esc(shortReason(job, v))}</span>
     </div>
@@ -440,7 +444,13 @@ async function selectJob(jobId, openMobile = true) {
   if (fm.cgpa_cutoff) rows.push({ label: "Marks", val: esc(fm.cgpa_cutoff) });
   if (fm.service_bond) rows.push({ label: "Bond", val: esc(fm.service_bond) });
   if (fm.scam_flags && fm.scam_flags.length) {
-    rows.push({ label: "Scam flag", val: `<span class="error-text">${esc(fm.scam_flags.map((f) => f.flag).join(", "))}</span>` });
+    const scamHtml = fm.scam_flags
+      .map((f) => {
+        const sent = f.sentence || f.snippet || "";
+        return `<div><span class="error-text">${esc(f.flag)}</span>${sent ? ` · <span class="reason-quote">"${esc(sent)}"</span>` : ""}</div>`;
+      })
+      .join("");
+    rows.push({ label: "Scam flag", val: scamHtml });
   }
 
   const projs = relevantProjectsForJob(job);
@@ -452,6 +462,25 @@ async function selectJob(jobId, openMobile = true) {
   const missing = job.missing_skills || [];
   const haveChips = matched.map((s) => `<span class="skill-chip skill-have">${esc(s)}</span>`).join("");
   const missChips = missing.map((s) => `<span class="skill-chip skill-miss">${esc(s)}</span>`).join("");
+
+  const checklist = data.fresher_checklist || [];
+  const checklistIcon = (st) => st === "pass" ? "✓" : (st === "fail" ? "✕" : (st === "warn" ? "⚠" : "·"));
+  const checklistCls = (st) => st === "pass" ? "pill-good" : (st === "fail" ? "pill-bad" : (st === "warn" ? "pill-warn" : ""));
+  const checklistHtml = checklist.length
+    ? checklist.map((c) => {
+      const displayVal = c.key === "stipend" && c.status === "pass" ? (formatPayOnce(c.jd_value, "") || c.jd_value) : c.jd_value;
+      const cleanEv = String(c.evidence || "").replace(/^\*+\s*/, "").replace(/\*\*/g, "").trim();
+      return `
+      <div class="reason-row">
+        <strong>${esc(c.label)}</strong>
+        <div>
+          <span class="pill-badge ${checklistCls(c.status)}" style="margin-right:6px;">${checklistIcon(c.status)} ${esc(displayVal)}</span>
+          <span class="small muted">${esc(c.comparison)}${c.profile_value && c.profile_value !== "—" && c.profile_value !== "Listed" ? ` (you: ${esc(c.profile_value)})` : ""}</span>
+          ${cleanEv ? `<div class="reason-quote small" style="margin-top:2px;">"${esc(cleanEv)}"</div>` : ""}
+        </div>
+      </div>`;
+    }).join("")
+    : "";
 
   const isApplied = job.status === "applied";
   const detailEl = document.getElementById("job-detail");
@@ -474,7 +503,19 @@ async function selectJob(jobId, openMobile = true) {
       <div class="reason-table">
         ${rows.map((r) => `<div class="reason-row"><strong>${r.label}</strong><div>${r.val}</div></div>`).join("")}
       </div>
+      <div class="row wrap gap-xs mt-xs" style="align-items:center; padding-top:8px; border-top:1px solid var(--border, #e5e7eb);">
+        <span class="small muted">Verdict correct?</span>
+        <button type="button" class="btn btn-outline btn-xs verdict-feedback-btn" onclick="submitVerdictFeedback(${job.id}, '${esc(v.key)}', true)">✓ Yes</button>
+        <button type="button" class="btn btn-outline btn-xs verdict-feedback-btn" onclick="submitVerdictFeedback(${job.id}, '${esc(v.key)}', false)">✕ No</button>
+        <span id="verdict-feedback-status" class="small muted"></span>
+      </div>
     </div>
+
+    ${checklistHtml ? `
+    <div class="card detail-card">
+      <h3 class="card-title">Fresher checklist</h3>
+      <div class="reason-table">${checklistHtml}</div>
+    </div>` : ""}
 
     <div class="card detail-card">
       <h3 class="card-title">Projects to show for this job</h3>
@@ -514,6 +555,23 @@ function closeMobileDetail() {
   document.getElementById("split-view").classList.remove("show-detail");
 }
 
+async function submitVerdictFeedback(jobId, verdict, isCorrect) {
+  const statusEl = document.getElementById("verdict-feedback-status");
+  try {
+    const res = await api(`/api/jobs/${jobId}/verdict-feedback`, {
+      method: "POST",
+      body: JSON.stringify({ verdict, is_correct: isCorrect }),
+    });
+    if (statusEl) {
+      statusEl.textContent = isCorrect
+        ? `Saved ✓ Correct (${res.total_labels} labeled in ${res.file})`
+        : `Saved ✕ Wrong — added to test set (${res.total_labels} labeled in ${res.file})`;
+    }
+  } catch (e) {
+    if (statusEl) statusEl.textContent = `Save failed: ${e.message}`;
+  }
+}
+
 async function markApplied(jobId) {
   await api(`/api/jobs/${jobId}`, { method: "PATCH", body: JSON.stringify({ status: "applied" }) });
   await loadStats();
@@ -521,10 +579,29 @@ async function markApplied(jobId) {
 }
 
 async function loadJobs() {
-  const params = new URLSearchParams({ limit: "300" });
+  const sortVal = document.getElementById("sort-jobs")?.value || "newest";
+  const hideStale = !!document.getElementById("hide-stale-30d")?.checked;
+  const params = new URLSearchParams({ limit: "300", sort: sortVal });
+  if (hideStale) params.set("hide_older_than_days", "30");
   const q = document.getElementById("filter-q").value.trim();
   if (q) params.set("q", q);
   const data = await api(`/api/jobs?${params.toString()}`);
+
+  const newBadge = document.getElementById("new-since-badge");
+  if (newBadge) {
+    const newCount = state.lastVisitIso
+      ? data.jobs.filter((j) => j.created_at && j.created_at > state.lastVisitIso).length
+      : 0;
+    if (newCount > 0) {
+      newBadge.textContent = `${newCount} new since last visit`;
+      newBadge.classList.remove("hidden");
+    } else if (data.hidden_stale > 0) {
+      newBadge.textContent = `${data.hidden_stale} older than 30d hidden`;
+      newBadge.classList.remove("hidden");
+    } else {
+      newBadge.classList.add("hidden");
+    }
+  }
 
   // Update verdict counts from single backend verdict
   const vc = data.verdict_counts || { apply: 0, check: 0, blocked: 0 };
@@ -609,6 +686,26 @@ async function loadSkillGaps() {
 }
 
 /* ---------- Fetch & Manual JD ---------- */
+async function previewExpandedQueries() {
+  const box = document.getElementById("fetch-expand-preview");
+  const toggle = document.getElementById("fetch-expand-tracks");
+  if (!box || !toggle) return;
+  if (!toggle.checked) {
+    box.textContent = "Track expansion off — searching exact keyword only.";
+    return;
+  }
+  const query = (document.getElementById("fetch-query")?.value || "").trim();
+  try {
+    const data = await api(`/api/fetch/expand?query=${encodeURIComponent(query)}`);
+    const qs = (data.queries || []).slice(0, 6);
+    box.innerHTML = qs.length
+      ? `<strong>Expanded queries:</strong> ${qs.map((q) => `<span class="skill-chip">${esc(q)}</span>`).join(" ")}`
+      : "";
+  } catch {
+    box.textContent = "";
+  }
+}
+
 async function fetchLiveJobs() {
   const btn = document.getElementById("btn-fetch");
   const status = document.getElementById("fetch-status");
@@ -618,17 +715,23 @@ async function fetchLiveJobs() {
     if (el && el.checked) sources.push(s);
   });
   const query = document.getElementById("fetch-query").value.trim();
+  const expandTracks = !!document.getElementById("fetch-expand-tracks")?.checked;
   btn.disabled = true;
-  status.textContent = "Fetching sources in parallel...";
+  status.textContent = expandTracks
+    ? "Expanding role-track queries & fetching in parallel..."
+    : "Fetching sources in parallel...";
   try {
     const res = await api("/api/jobs/fetch", {
       method: "POST",
-      body: JSON.stringify({ query, sources, limit_per_source: 25 }),
+      body: JSON.stringify({ query, sources, limit_per_source: 25, expand_tracks: expandTracks }),
     });
     const details = Object.entries(res.sources)
       .map(([k, v]) => (v.error ? `${k}: ${v.fetched} (err)` : `${k}: ${v.fetched}`))
       .join(" · ");
-    status.textContent = `Added ${res.summary.inserted} new in ${res.summary.elapsed_sec || 0}s. ${details}`;
+    const expNote = res.expanded_queries && res.expanded_queries.length
+      ? ` (${res.expanded_queries.length} expanded queries)`
+      : "";
+    status.textContent = `Added ${res.summary.inserted} new in ${res.summary.elapsed_sec || 0}s${expNote}. ${details}`;
     await loadStats();
     await loadJobs();
   } catch (e) {
@@ -930,13 +1033,28 @@ function updatePortalLinks() {
 
 /* ---------- Boot ---------- */
 document.addEventListener("DOMContentLoaded", async () => {
+  try {
+    state.lastVisitIso = localStorage.getItem("gethired_last_visit");
+    localStorage.setItem("gethired_last_visit", new Date().toISOString());
+  } catch {}
   initTheme();
   initTabs();
   renderWhereChips();
 
+  const sortSel = document.getElementById("sort-jobs");
+  if (sortSel) sortSel.addEventListener("change", loadJobs);
+  const staleChk = document.getElementById("hide-stale-30d");
+  if (staleChk) staleChk.addEventListener("change", loadJobs);
+
   document.getElementById("btn-toggle-fetch").addEventListener("click", () => {
-    document.getElementById("fetch-drawer").classList.toggle("hidden");
+    const drawer = document.getElementById("fetch-drawer");
+    drawer.classList.toggle("hidden");
+    if (!drawer.classList.contains("hidden")) previewExpandedQueries();
   });
+  const expandToggle = document.getElementById("fetch-expand-tracks");
+  if (expandToggle) expandToggle.addEventListener("change", previewExpandedQueries);
+  const fetchQueryInput = document.getElementById("fetch-query");
+  if (fetchQueryInput) fetchQueryInput.addEventListener("input", previewExpandedQueries);
   document.getElementById("btn-add-where").addEventListener("click", () => {
     const val = window.prompt("Add city or state (e.g. Pune, Chennai, Mumbai):");
     if (val && val.trim()) {

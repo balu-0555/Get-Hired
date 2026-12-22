@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +14,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.config import STATIC_DIR, ensure_dirs
+from app.config import DATA_DIR, STATIC_DIR, ensure_dirs
 from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
 from app.eligibility import ELIGIBILITY_LABELS, compute_verdict, evaluate_eligibility
-from app.fresher_meta import extract_fresher_meta
+from app.fresher_meta import build_fresher_checklist, extract_fresher_meta
 from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
 from app.profile import flatten_skills, load_profile, save_profile
@@ -27,6 +29,7 @@ from app.sources.base import normalize_posting
 from app.sources.himalayas import fetch_himalayas
 from app.sources.jobicy import fetch_jobicy
 from app.sources.jobspy_source import fetch_jobspy
+from app.sources.query_expansion import expand_queries_by_track
 from app.sources.remoteok import fetch_remoteok
 from app.sources.remotive import fetch_remotive
 
@@ -87,6 +90,7 @@ class FetchRequest(BaseModel):
         default_factory=lambda: ["remotive", "arbeitnow", "remoteok", "jobicy", "himalayas", "greenhouse", "lever", "ashby"]
     )
     limit_per_source: int = Field(default=25, ge=5, le=80)
+    expand_tracks: bool = False
 
 
 class ManualJobRequest(BaseModel):
@@ -98,6 +102,13 @@ class ManualJobRequest(BaseModel):
     remote_flag: bool = False
     visa_flag: bool = False
     salary: str = ""
+
+
+class VerdictFeedbackRequest(BaseModel):
+    verdict: str
+    is_correct: bool
+    expected_verdict: str = ""
+    note: str = ""
 
 
 class JobUpdateRequest(BaseModel):
@@ -224,11 +235,27 @@ async def api_import_pdf(file: UploadFile = File(...)) -> dict[str, Any]:
     return {"extracted": extracted}
 
 
+@app.get("/api/fetch/expand")
+def api_expand_fetch_queries(query: str = Query(default="")) -> dict[str, Any]:
+    profile = load_profile()
+    return expand_queries_by_track(query, profile)
+
+
 @app.post("/api/jobs/fetch")
 async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
     profile = load_profile()
     raw_jobs: list[dict[str, Any]] = []
     source_results: dict[str, Any] = {}
+
+    expansion = expand_queries_by_track(req.query, profile) if req.expand_tracks else {
+        "base_query": req.query.strip(),
+        "synonyms": [],
+        "by_track": {},
+        "queries": [req.query.strip()] if req.query.strip() else [""],
+    }
+    queries_to_run = expansion["queries"][:6] if req.expand_tracks else [req.query]
+    if not queries_to_run:
+        queries_to_run = [""]
 
     fetchers = {
         "remotive": fetch_remotive,
@@ -241,16 +268,32 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
         "ashby": fetch_ashby,
         "jobspy": fetch_jobspy,
     }
+    # ATS board scrapers fetch company boards once; only keyword search boards benefit from synonym retries
+    keyword_sources = {"jobspy", "remotive", "arbeitnow", "himalayas", "jobicy"}
 
     async def _timed_fetch(src: str, fn: Any) -> tuple[str, list[dict[str, Any]], list[str], float, str | None]:
         t0 = time.perf_counter()
         try:
-            res = await fn(query=req.query, limit=req.limit_per_source)
+            src_queries = queries_to_run if (req.expand_tracks and src in keyword_sources) else [queries_to_run[0]]
+            all_items: list[dict[str, Any]] = []
+            all_errs: list[str] = []
+            seen_ext: set[str] = set()
+            for q_item in src_queries:
+                res = await fn(query=q_item, limit=req.limit_per_source)
+                if isinstance(res, tuple):
+                    items, board_errs = res
+                    all_errs.extend(board_errs)
+                else:
+                    items = res
+                for it in items:
+                    ext = str(it.get("external_id") or "")
+                    if ext and ext in seen_ext:
+                        continue
+                    if ext:
+                        seen_ext.add(ext)
+                    all_items.append(it)
             elapsed = round(time.perf_counter() - t0, 2)
-            if isinstance(res, tuple):
-                items, board_errs = res
-                return src, items, board_errs, elapsed, None
-            return src, res, [], elapsed, None
+            return src, all_items, all_errs, elapsed, None
         except Exception as exc:
             elapsed = round(time.perf_counter() - t0, 2)
             return src, [], [], elapsed, str(exc)
@@ -270,7 +313,12 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
 
     summary = _enrich_and_save_jobs(raw_jobs, profile)
     summary["elapsed_sec"] = total_elapsed
-    return {"summary": summary, "sources": source_results}
+    return {
+        "summary": summary,
+        "sources": source_results,
+        "expanded_queries": queries_to_run if req.expand_tracks else [],
+        "by_track": expansion.get("by_track", {}),
+    }
 
 
 @app.post("/api/jobs/manual")
@@ -299,6 +347,41 @@ def api_add_manual_job(req: ManualJobRequest) -> dict[str, Any]:
     return row_to_job(row)
 
 
+def _parse_iso_dt(raw: str) -> datetime | None:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        try:
+            return datetime.strptime(s[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+
+def _compute_age_info(posted_at: str, created_at: str = "", now: datetime | None = None) -> dict[str, Any]:
+    ref = now or datetime.now(timezone.utc)
+    dt = _parse_iso_dt(posted_at) or _parse_iso_dt(created_at)
+    if dt is None:
+        return {"age_days": 0, "age_label": "", "is_stale": False, "sort_ts": ""}
+    days = max(0, int((ref - dt).total_seconds() // 86400))
+    if days == 0:
+        label = "today"
+    elif days == 1:
+        label = "1d ago"
+    elif days < 14:
+        label = f"{days}d ago"
+    elif days < 60:
+        label = f"{days // 7}w ago"
+    else:
+        label = f"{days}d ago"
+    return {"age_days": days, "age_label": label, "is_stale": days > 30, "sort_ts": dt.isoformat()}
+
+
 @app.get("/api/jobs")
 def api_list_jobs(
     eligible_only: bool = Query(default=False),
@@ -308,6 +391,7 @@ def api_list_jobs(
     status: str = Query(default=""),
     q: str = Query(default=""),
     sort: str = Query(default="match_score"),
+    hide_older_than_days: int | None = Query(default=None, ge=1, le=365),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
     clauses: list[str] = []
@@ -335,7 +419,7 @@ def api_list_jobs(
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     order_map = {
         "match_score": "match_score DESC, id DESC",
-        "newest": "id DESC",
+        "newest": "COALESCE(NULLIF(posted_at, ''), created_at) DESC, id DESC",
         "company": "company ASC, match_score DESC",
     }
     order_sql = order_map.get(sort, "match_score DESC, id DESC")
@@ -348,21 +432,33 @@ def api_list_jobs(
 
     # Use persisted DB verdicts/metadata for fast list rendering (<0.2s even with 400+ rows!).
     # Full sentence-level evidence is computed on demand in GET /api/jobs/{job_id}.
+    now_utc = datetime.now(timezone.utc)
     enriched_jobs: list[dict[str, Any]] = []
     verdict_counts = {"apply": 0, "check": 0, "blocked": 0}
+    hidden_stale = 0
     for r in rows:
         jd = row_to_job(r)
+        age = _compute_age_info(jd.get("posted_at", ""), jd.get("created_at", ""), now_utc)
+        if hide_older_than_days is not None and age["age_days"] > hide_older_than_days:
+            hidden_stale += 1
+            continue
         fm = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
         v = compute_verdict(jd, fm.get("scam_flags"))
         jd["fresher_meta"] = fm
         jd["evidence"] = []
+        jd["age_days"] = age["age_days"]
+        jd["age_label"] = age["age_label"]
+        jd["is_stale"] = age["is_stale"]
         jd["verdict"] = v["verdict"]
         jd["verdict_label"] = v["verdict_label"]
         jd["verdict_reason"] = v["verdict_reason"]
         verdict_counts[v["verdict"]] = verdict_counts.get(v["verdict"], 0) + 1
         enriched_jobs.append(jd)
 
-    return {"jobs": enriched_jobs, "verdict_counts": verdict_counts}
+    if sort == "newest":
+        enriched_jobs.sort(key=lambda x: (x.get("age_days", 9999), -(x.get("id") or 0)))
+
+    return {"jobs": enriched_jobs, "verdict_counts": verdict_counts, "hidden_stale": hidden_stale}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -386,13 +482,85 @@ def api_get_job(job_id: int) -> dict[str, Any]:
         "nice_missing": [s for s in split_reqs["nice_to_have"] if s.lower() not in user_skills_low],
     }
     fm = extract_fresher_meta(job_dict.get("title", ""), job_dict.get("description", ""))
+    checklist = build_fresher_checklist(
+        title=job_dict.get("title", ""),
+        description=job_dict.get("description", ""),
+        salary=job_dict.get("salary", ""),
+        profile=profile,
+        fm=fm,
+    )
     v = compute_verdict(job_dict, fm.get("scam_flags"))
     return {
         "job": {**job_dict, **v},
         "tailored_outputs": [dict(t) for t in tailored],
         "requirements": req_breakdown,
         "fresher_meta": fm,
+        "fresher_checklist": checklist,
         "evidence": evaluate_eligibility(job_dict, profile.get("preferences") or {}).get("evidence", []),
+    }
+
+
+VERDICT_FEEDBACK_PATH = DATA_DIR / "verdict_feedback.jsonl"
+
+
+def _load_verdict_feedback() -> list[dict[str, Any]]:
+    if not VERDICT_FEEDBACK_PATH.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    with VERDICT_FEEDBACK_PATH.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            ln = line.strip()
+            if not ln:
+                continue
+            try:
+                out.append(json.loads(ln))
+            except json.JSONDecodeError:
+                continue
+    return out
+
+
+@app.post("/api/jobs/{job_id}/verdict-feedback")
+def api_save_verdict_feedback(job_id: int, req: VerdictFeedbackRequest) -> dict[str, Any]:
+    if req.verdict not in {"apply", "check", "blocked"}:
+        raise HTTPException(status_code=400, detail=f"Invalid verdict: {req.verdict}")
+    if req.expected_verdict and req.expected_verdict not in {"apply", "check", "blocked"}:
+        raise HTTPException(status_code=400, detail=f"Invalid expected_verdict: {req.expected_verdict}")
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, title, company FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+    ensure_dirs()
+    record = {
+        "job_id": job_id,
+        "verdict": req.verdict,
+        "is_correct": bool(req.is_correct),
+        "expected_verdict": req.expected_verdict,
+        "note": req.note.strip(),
+        "saved_at": utc_now(),
+    }
+    VERDICT_FEEDBACK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with VERDICT_FEEDBACK_PATH.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    all_records = _load_verdict_feedback()
+    return {
+        "saved": True,
+        "record": record,
+        "total_labels": len(all_records),
+        "file": str(VERDICT_FEEDBACK_PATH.name),
+    }
+
+
+@app.get("/api/verdict-feedback")
+def api_list_verdict_feedback() -> dict[str, Any]:
+    records = _load_verdict_feedback()
+    total = len(records)
+    correct = sum(1 for r in records if r.get("is_correct"))
+    return {
+        "total": total,
+        "correct": correct,
+        "incorrect": total - correct,
+        "accuracy_pct": round((correct / total) * 100.0, 1) if total else None,
+        "records": records,
     }
 
 

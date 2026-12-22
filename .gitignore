@@ -8,6 +8,7 @@ __pycache__/
 data/get_hired.db
 data/profile.yaml
 data/*.bak
+data/*.jsonl
 data/backups/
 data/exports/
 *.pdf

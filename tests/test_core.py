@@ -946,6 +946,178 @@ def test_steps_1_3_4_prefill_removed_studio_preview_and_jd():
     assert "renderStructuredJD" in js
 
 
+def test_item1_query_expansion_per_role_track():
+    from app.sources.query_expansion import ENTRY_SYNONYMS, expand_queries_by_track
+
+    prof = _fixture_profile()
+    res = expand_queries_by_track("python fresher", prof, max_queries=15)
+    assert res["base_query"] == "python fresher"
+    assert res["synonyms"] == ["trainee", "GET", "associate", "apprentice", "junior"]
+    assert res["queries"][0] == "python fresher"
+    joined = " | ".join(res["queries"]).lower()
+    for syn in ENTRY_SYNONYMS:
+        assert syn.lower() in joined
+    assert "qa" in res["by_track"]
+    assert "backend" in res["by_track"]
+    assert len(res["by_track"]["qa"]["queries"]) == 5
+
+    # API preview endpoint works cleanly
+    with TestClient(main.app) as client:
+        r = client.get("/api/fetch/expand?query=python")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["queries"]
+        assert "trainee" in " ".join(data["queries"]).lower()
+
+
+def test_item2_fresher_checklist_with_profile_comparison():
+    from app.fresher_meta import build_fresher_checklist
+    from app.sources.query_expansion import expand_queries_by_track
+
+    # Verify hyphenated track name stays intact ("Full-Stack" not "Full")
+    exp = expand_queries_by_track("python", {"role_tracks": [{"id": "fs", "name": "Full-Stack Developer"}]})
+    assert any("Full-Stack trainee" in q for q in exp["queries"])
+
+    prof = {
+        "education": [{"degree": "B.Tech AI & DS", "dates": "2022–2026", "score": "CGPA: 8.2/10.0"}]
+    }
+    desc = (
+        "Eligible for 2026 batch graduates only. "
+        "Minimum 7.5 CGPA required in graduation. "
+        "Candidates must sign a 2 year service bond. "
+        "Stipend: Rs 15,000 per month during internship."
+    )
+    rows = {r["key"]: r for r in build_fresher_checklist("Software Trainee", desc, profile=prof)}
+    assert rows["batch_year"]["status"] == "pass"
+    assert "2026" in rows["batch_year"]["evidence"]
+    assert rows["cgpa_cutoff"]["status"] == "pass"
+    assert "7.5" in rows["cgpa_cutoff"]["evidence"]
+    assert rows["bond"]["status"] == "warn"
+    assert "bond" in rows["bond"]["evidence"].lower()
+    assert rows["stipend"]["status"] == "pass"
+    assert "15,000" in rows["stipend"]["evidence"]
+
+    # Failing batch & CGPA
+    bad_desc = "Open for 2024 batch only. Minimum 9.0 CGPA mandatory."
+    bad_rows = {r["key"]: r for r in build_fresher_checklist("Trainee", bad_desc, profile=prof)}
+    assert bad_rows["batch_year"]["status"] == "fail"
+    assert bad_rows["cgpa_cutoff"]["status"] == "fail"
+
+
+def test_item3_posting_age_sort_and_stale_filter(tmp_path: Path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.db import get_conn, upsert_job
+    from app.main import _compute_age_info
+
+    now = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+    fresh = _compute_age_info((now - timedelta(days=2)).isoformat(), now=now)
+    stale = _compute_age_info((now - timedelta(days=45)).isoformat(), now=now)
+    assert fresh["age_days"] == 2 and fresh["age_label"] == "2d ago" and fresh["is_stale"] is False
+    assert stale["age_days"] == 45 and stale["is_stale"] is True
+
+    db_file = tmp_path / "age.db"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    init_db(db_file)
+    with get_conn(db_file) as conn:
+        for idx, days_ago in [(1, 45), (2, 1), (3, 10)]:
+            posted = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+            upsert_job(conn, {
+                "external_id": f"age_{idx}",
+                "source": "manual",
+                "title": f"Job {idx}",
+                "company": "TestCo",
+                "location": "Bengaluru, India",
+                "description": "Python fresher",
+                "posted_at": posted,
+                "eligibility_tag": TAG_INDIA_LOCATION,
+                "is_eligible": True,
+                "match_score": 80.0,
+            })
+
+    with TestClient(main.app) as client:
+        r_all = client.get("/api/jobs?sort=newest")
+        assert r_all.status_code == 200
+        ids = [j["external_id"] for j in r_all.json()["jobs"]]
+        assert ids == ["age_2", "age_3", "age_1"]
+
+        r_filtered = client.get("/api/jobs?sort=newest&hide_older_than_days=30")
+        assert r_filtered.status_code == 200
+        body = r_filtered.json()
+        assert [j["external_id"] for j in body["jobs"]] == ["age_2", "age_3"]
+        assert body["hidden_stale"] == 1
+
+
+def test_item4_verdict_feedback_accuracy_log(tmp_path: Path, monkeypatch):
+    from app.db import get_conn, upsert_job
+
+    db_file = tmp_path / "fb.db"
+    fb_file = tmp_path / "verdict_feedback.jsonl"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    monkeypatch.setattr(main, "VERDICT_FEEDBACK_PATH", fb_file)
+    init_db(db_file)
+    with get_conn(db_file) as conn:
+        jid, _ = upsert_job(conn, {
+            "external_id": "fb_1",
+            "source": "manual",
+            "title": "QA Trainee",
+            "company": "Acme",
+            "location": "Hyderabad, India",
+            "description": "Playwright fresher",
+            "eligibility_tag": TAG_INDIA_LOCATION,
+            "is_eligible": True,
+            "match_score": 85.0,
+        })
+
+    with TestClient(main.app) as client:
+        r1 = client.post(
+            f"/api/jobs/{jid}/verdict-feedback",
+            json={"verdict": "apply", "is_correct": True},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["total_labels"] == 1
+
+        r2 = client.post(
+            f"/api/jobs/{jid}/verdict-feedback",
+            json={"verdict": "check", "is_correct": False, "expected_verdict": "apply", "note": "clearly fresher"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["total_labels"] == 2
+
+        summary = client.get("/api/verdict-feedback").json()
+        assert summary["total"] == 2
+        assert summary["correct"] == 1
+        assert summary["incorrect"] == 1
+        assert summary["accuracy_pct"] == 50.0
+
+
+def test_item5_extra_scam_signals_with_sentences():
+    from app.fresher_meta import extract_fresher_meta
+
+    # 1. Laptop/processing fee + sentence
+    r1 = extract_fresher_meta("QA Intern", "Selected candidates must pay a laptop deposit of Rs 3000 before joining.")
+    assert any(f["flag"] == "Security deposit" and "laptop deposit" in f["sentence"].lower() for f in r1["scam_flags"])
+
+    # 2. Free-mail contact + WhatsApp contact
+    r2 = extract_fresher_meta("Data Entry Trainee", "Send your resume to hiringteam2026@gmail.com. Apply via WhatsApp to apply quickly.")
+    flags2 = {f["flag"]: f["sentence"] for f in r2["scam_flags"]}
+    assert "Free-mail contact" in flags2 and "gmail.com" in flags2["Free-mail contact"]
+    assert "WhatsApp/Telegram-only" in flags2 and "whatsapp" in flags2["WhatsApp/Telegram-only"].lower()
+
+    # 3. Missing company site
+    r3 = extract_fresher_meta("Support Associate", "We are a stealth startup and currently have no official website.")
+    assert any(f["flag"] == "Missing company site" and "no official website" in f["sentence"].lower() for f in r3["scam_flags"])
+
+    # 4. Unrealistic fresher pay
+    r4 = extract_fresher_meta("Work from home Fresher", "Earn up to Rs 5000 per day with zero skills.")
+    assert any(f["flag"] == "Unrealistic pay" and "5000 per day" in f["sentence"].lower() for f in r4["scam_flags"])
+
+    # 5. Legit company posting with realistic fresher pay should NOT trigger scam flags
+    r5 = extract_fresher_meta("Software Trainee", "Stipend Rs 15,000 per month. Send inquiries to careers@acme.in. We do not charge any fee.")
+    assert r5["scam_flags"] == []
+
+
 def test_api_end_to_end(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "test.db"
     exports_dir = tmp_path / "exports"
