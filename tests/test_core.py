@@ -839,6 +839,28 @@ def test_six_polish_fixes():
         assert f"JD keywords: {sw}" not in all_reasons
 
 
+def test_theme_switch_and_persistence_markup():
+    html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text("utf-8")
+    css = (Path(__file__).resolve().parent.parent / "static" / "styles.css").read_text("utf-8")
+    js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text("utf-8")
+
+    # Light & dark theme buttons and localStorage bootstrap present
+    assert 'data-theme="light"' in html
+    assert 'data-set-theme="light"' in html
+    assert 'data-set-theme="dark"' in html
+    assert "gethired_theme" in html
+    assert "gethired_theme" in js
+    assert "applyTheme" in js
+
+    # Both theme token blocks defined in CSS
+    assert '[data-theme="light"]' in css
+    assert '[data-theme="dark"]' in css
+
+    # Exact v2 labels present
+    for label in ("Applications", "Skills to learn", "Fetch new", "Where:", "+ Add city or state", "Tailor resume", "Why you can apply", "Projects to show for this job", "Full job description"):
+        assert label in html or label in js, f"Missing design v2 label: {label}"
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

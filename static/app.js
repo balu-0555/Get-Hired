@@ -2,21 +2,10 @@ let state = {
   profile: null,
   activeTailorJob: null,
   profileJsonMode: false,
-  verdictFilter: "apply", // apply | check | blocked | all
+  verdictFilter: "apply", // apply | check | blocked
+  whereFilters: ["Hyderabad", "Bengaluru", "Remote"],
   jobs: [],
   selectedJobId: null,
-};
-
-const ELIG_BADGE_MAP = {
-  india_location: ["India", "badge-good"],
-  india_remote: ["India Remote", "badge-good"],
-  worldwide_remote: ["Worldwide Remote", "badge-info"],
-  visa_sponsorship: ["Visa Sponsorship", "badge-info"],
-  region_locked: ["Region-Locked", "badge-bad"],
-  language_mismatch: ["Language", "badge-bad"],
-  clearance_locked: ["Clearance", "badge-bad"],
-  off_target_role: ["Off-Target", "badge-muted"],
-  unclear: ["Check Loc", "badge-warn"],
 };
 
 const STATUS_OPTIONS = ["new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"];
@@ -41,13 +30,109 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+/* ---------- Theme Switch (persisted in localStorage) ---------- */
+function applyTheme(theme) {
+  const t = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", t);
+  try { localStorage.setItem("gethired_theme", t); } catch {}
+  document.querySelectorAll(".theme-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.setTheme === t);
+  });
+}
+
+function initTheme() {
+  let saved = "light";
+  try {
+    const raw = localStorage.getItem("gethired_theme");
+    if (raw === "dark" || raw === "light") saved = raw;
+  } catch {}
+  applyTheme(saved);
+  document.querySelectorAll(".theme-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyTheme(btn.dataset.setTheme));
+  });
+}
+
+/* ---------- Helpers ---------- */
 function verdictOf(job) {
   const key = job.verdict || (!job.is_eligible ? "blocked" : (job.eligibility_tag === "unclear" || job.match_score < 45 ? "check" : "apply"));
-  const cls = key === "blocked" ? "badge-bad" : (key === "check" ? "badge-warn" : "badge-good");
+  const cls = key === "blocked" ? "pill-bad" : (key === "check" ? "pill-warn" : "pill-good");
   const label = job.verdict_label || (key === "blocked" ? "Blocked" : (key === "check" ? "Check" : "Apply"));
   return { key, label, cls, reason: job.verdict_reason || job.eligibility_reason || "" };
 }
 
+function formatPayOnce(salary, comp) {
+  const raw = String(salary || "").trim();
+  const fallback = String(comp || "").trim();
+  const src = raw || fallback;
+  if (!src) return "";
+  const m = raw.match(/^(INR|₹|Rs\.?)\s*([\d,.]+)\s*[-–]\s*([\d,.]+)$/i);
+  if (m) {
+    const a = Math.round(parseFloat(m[2].replace(/,/g, "")));
+    const b = Math.round(parseFloat(m[3].replace(/,/g, "")));
+    if (!Number.isNaN(a) && !Number.isNaN(b)) {
+      const isMonthly = /per\s+month|\/mo|p\.?m/i.test(fallback) || (a > 0 && a <= 80000);
+      const isYearly = /per\s+year|\/yr|p\.?a\.?|lpa|annum/i.test(fallback) || a >= 150000;
+      const unit = isMonthly && !isYearly ? " / month" : (isYearly ? " / year" : "");
+      return a === b
+        ? `₹${a.toLocaleString("en-IN")}${unit}`
+        : `₹${a.toLocaleString("en-IN")}–₹${b.toLocaleString("en-IN")}${unit}`;
+    }
+  }
+  return src;
+}
+
+function skillRatioLabel(job) {
+  const matched = (job.matched_skills || []).length;
+  const total = matched + (job.missing_skills || []).length;
+  if (total === 0) return "no skills listed";
+  return `${matched} of ${total} skills`;
+}
+
+function shortReason(job, v) {
+  if (v.key === "apply") return `Eligible · ${skillRatioLabel(job)}`;
+  const r = String(v.reason || "");
+  if (/scam|fee|deposit|training charges/i.test(r)) return `${v.label} · asks for a fee`;
+  if (/no visa|unable to.*sponsor|sponsorship.*not/i.test(r)) return `${v.label} · no visa sponsorship`;
+  if (/master'?s|phd/i.test(r)) return `${v.label} · requires Master's`;
+  if (/institute|iit/i.test(r)) return `${v.label} · institute limit`;
+  if (/clearance|poly/i.test(r)) return `${v.label} · clearance required`;
+  if (/language|burmese|french|german|spanish|tamil/i.test(r)) return `${v.label} · language mismatch`;
+  if (/requires\s+\d+\+/i.test(r)) return `${v.label} · experience limit`;
+  if (/fresher.*apply|mixed seniority/i.test(r)) return `${v.label} · mixed experience`;
+  if (/extensive experience/i.test(r)) return `${v.label} · extensive experience`;
+  if (/region|tied to|on-site/i.test(r)) return `${v.label} · region-locked`;
+  if (/low skill match/i.test(r)) return `${v.label} · ${skillRatioLabel(job)}`;
+  return v.label;
+}
+
+function matchesWhereFilter(job) {
+  if (!state.whereFilters.length) return true;
+  const hay = `${job.location || ""} ${job.eligibility_tag || ""} ${job.remote_flag ? "remote" : ""}`.toLowerCase();
+  return state.whereFilters.some((w) => {
+    const wl = w.toLowerCase();
+    if (wl === "remote") return hay.includes("remote") || hay.includes("worldwide");
+    if (wl === "hyderabad") return hay.includes("hyderabad") || hay.includes("ts, india") || hay.includes("telangana");
+    if (wl === "bengaluru") return hay.includes("bengaluru") || hay.includes("bangalore") || hay.includes("ka, india") || hay.includes("karnataka");
+    return hay.includes(wl);
+  });
+}
+
+function renderWhereChips() {
+  const wrap = document.getElementById("where-chips");
+  wrap.innerHTML = state.whereFilters
+    .map((w, i) => `<button type="button" class="where-chip" data-remove-where="${i}">${esc(w)} ×</button>`)
+    .join("");
+  wrap.querySelectorAll("[data-remove-where]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.dataset.removeWhere, 10);
+      state.whereFilters.splice(idx, 1);
+      renderWhereChips();
+      loadJobs();
+    });
+  });
+}
+
+/* ---------- Navigation & Health ---------- */
 function initTabs() {
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -63,45 +148,25 @@ function initTabs() {
   });
 }
 
-async function loadHealth() {
-  const badge = document.getElementById("ollama-badge");
-  try {
-    const data = await api("/api/health");
-    if (data.ollama && data.ollama.available) {
-      badge.textContent = `Ollama: ${data.ollama.default_model || "ready"}`;
-      badge.className = "badge badge-good";
-    } else {
-      badge.textContent = "Ollama: offline";
-      badge.className = "badge badge-muted";
-    }
-  } catch {
-    badge.textContent = "Offline";
-    badge.className = "badge badge-bad";
-  }
-}
-
 async function loadStats() {
   const s = await api("/api/stats");
-  const saved = s.by_status.saved || 0;
-  const applied = s.by_status.applied || 0;
-  const oaInt = (s.by_status.oa || 0) + (s.by_status.interview || 0);
-  const tracked = saved + applied + oaInt + (s.by_status.offer || 0) + (s.by_status.rejected || 0);
-  document.getElementById("stat-total").textContent = s.total_jobs;
-  document.getElementById("stat-eligible").textContent = s.eligible_jobs;
-  document.getElementById("stat-saved").textContent = saved;
-  document.getElementById("stat-applied").textContent = applied;
-  document.getElementById("stat-interview").textContent = oaInt;
-  document.getElementById("nav-elig-count").textContent = s.eligible_jobs;
+  const vc = s.verdict_counts || { apply: 0, check: 0, blocked: 0 };
+  const tracked = (s.by_status.saved || 0) + (s.by_status.applied || 0) + (s.by_status.oa || 0)
+    + (s.by_status.interview || 0) + (s.by_status.offer || 0) + (s.by_status.rejected || 0);
+  document.getElementById("nav-elig-count").textContent = vc.apply || 0;
   document.getElementById("nav-tracked-count").textContent = tracked;
+  document.getElementById("count-apply").textContent = vc.apply || 0;
+  document.getElementById("count-check").textContent = vc.check || 0;
+  document.getElementById("count-blocked").textContent = vc.blocked || 0;
 }
 
 function populateTrackSelects() {
   const tracks = (state.profile && state.profile.role_tracks) || [];
-  ["filter-track", "gaps-track", "tailor-track"].forEach((id) => {
+  ["gaps-track", "tailor-track"].forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
     const isTailor = id === "tailor-track";
-    el.innerHTML = isTailor ? "" : `<option value="">All Tracks</option>`;
+    el.innerHTML = isTailor ? "" : `<option value="">All tracks</option>`;
     tracks.forEach((t) => {
       const opt = document.createElement("option");
       opt.value = t.id;
@@ -111,6 +176,7 @@ function populateTrackSelects() {
   });
 }
 
+/* ---------- Profile Form ---------- */
 function populateProfileForm(p) {
   const id = p.identity || {};
   const pref = p.preferences || {};
@@ -135,7 +201,7 @@ function populateProfileForm(p) {
     .map(
       ([k, arr]) => `
         <div class="row wrap gap-xs w-full">
-          <label class="muted small" style="width:180px; font-weight:600;">${esc(k.replace(/_/g, " "))}</label>
+          <label class="muted small" style="width:180px; font-weight:700;">${esc(k.replace(/_/g, " "))}</label>
           <input class="input pf-skill-input flex-1" data-group="${esc(k)}" value="${esc((arr || []).join(", "))}" />
         </div>`
     )
@@ -174,16 +240,18 @@ function readProfileFromForm() {
   return base;
 }
 
-function toggleProfileMode() {
-  state.profileJsonMode = !state.profileJsonMode;
+function setProfileMode(jsonMode) {
+  state.profileJsonMode = jsonMode;
   const formView = document.getElementById("profile-form-view");
   const jsonEl = document.getElementById("profile-json");
-  const btn = document.getElementById("btn-toggle-json");
-  if (state.profileJsonMode) {
+  const btnForm = document.getElementById("btn-mode-form");
+  const btnJson = document.getElementById("btn-toggle-json");
+  if (jsonMode) {
     jsonEl.value = JSON.stringify(readProfileFromForm(), null, 2);
     formView.classList.add("hidden");
     jsonEl.classList.remove("hidden");
-    btn.textContent = "Form Editor";
+    btnForm.className = "btn btn-outline";
+    btnJson.className = "btn btn-primary";
   } else {
     try {
       const parsed = JSON.parse(jsonEl.value);
@@ -192,7 +260,8 @@ function toggleProfileMode() {
     } catch {}
     jsonEl.classList.add("hidden");
     formView.classList.remove("hidden");
-    btn.textContent = "Raw JSON";
+    btnForm.className = "btn btn-primary";
+    btnJson.className = "btn btn-outline";
   }
 }
 
@@ -229,7 +298,7 @@ async function uploadProfilePdf(e) {
     state.profile = p;
     populateProfileForm(p);
     document.getElementById("profile-json").value = JSON.stringify(p, null, 2);
-    status.textContent = `Imported ${extracted.skills.length} skills (${added} new). Review & click Save & Re-score.`;
+    status.textContent = `Imported ${extracted.skills.length} skills (${added} new). Review & click Save and re-score.`;
   } catch (err) {
     status.textContent = `Import failed: ${err.message}`;
   } finally {
@@ -264,195 +333,181 @@ async function saveProfile() {
   }
 }
 
-function formatPayOnce(salary, comp) {
-  const raw = String(salary || "").trim();
-  const fallback = String(comp || "").trim();
-  const src = raw || fallback;
-  if (!src) return "";
-
-  const m = raw.match(/^(INR|₹|Rs\.?)\s*([\d,.]+)\s*[-–]\s*([\d,.]+)$/i);
-  if (m) {
-    const a = Math.round(parseFloat(m[2].replace(/,/g, "")));
-    const b = Math.round(parseFloat(m[3].replace(/,/g, "")));
-    if (!Number.isNaN(a) && !Number.isNaN(b)) {
-      const isMonthly = /per\s+month|\/mo|p\.?m/i.test(fallback) || (a > 0 && a <= 80000);
-      const isYearly = /per\s+year|\/yr|p\.?a\.?|lpa|annum/i.test(fallback) || a >= 150000;
-      const unit = isMonthly && !isYearly ? " / month" : (isYearly ? " / year" : "");
-      return a === b
-        ? `₹${a.toLocaleString("en-IN")}${unit}`
-        : `₹${a.toLocaleString("en-IN")}–₹${b.toLocaleString("en-IN")}${unit}`;
-    }
-  }
-  return src;
-}
-
-function formatSkillScore(job) {
-  const matched = (job.matched_skills || []).length;
-  const total = matched + (job.missing_skills || []).length;
-  if (total === 0) return "No skills";
-  if (total <= 5) return `${matched} of ${total} listed`;
-  return `${Math.round(job.match_score)}%`;
-}
-
-function renderJobRow(job) {
+/* ---------- Jobs List & Detail ---------- */
+function renderJobCard(job) {
   const v = verdictOf(job);
-  const scoreClass = job.match_score >= 65 ? "score-high" : job.match_score < 40 ? "score-low" : "";
-  const selected = state.selectedJobId === job.id ? "selected" : "";
   const fm = job.fresher_meta || {};
   const payText = formatPayOnce(job.salary, fm.compensation);
-  const scam = fm.scam_flags && fm.scam_flags.length ? `<span class="badge badge-bad">⚠ Scam</span>` : "";
+  const selected = state.selectedJobId === job.id ? "selected" : "";
+  const metaParts = [job.company, job.location || "Remote"];
+  if (payText) metaParts.push(payText);
   return `
-    <div class="job-row ${selected}" onclick="selectJob(${job.id})">
-      <div class="row-between gap-xs">
-        <div class="job-row-title">${esc(job.title)}</div>
-        <span class="score-pill ${scoreClass}">${esc(formatSkillScore(job))}</span>
-      </div>
-      <div class="job-row-meta">${esc(job.company)} • ${esc(job.location || "Remote")}</div>
-      <div class="badges">
-        <span class="badge ${v.cls}">${v.label}</span>
-        <span class="badge badge-muted">${esc(job.seniority_tag)}</span>
-        ${payText ? `<span class="badge badge-good">${esc(payText)}</span>` : ""}
-        ${scam}
-      </div>
+    <div class="job-card-row ${selected}" onclick="selectJob(${job.id})">
+      <div class="job-card-title">${esc(job.title)}</div>
+      <div class="job-card-meta">${esc(metaParts.join(" · "))}</div>
+      <span class="pill-badge ${v.cls}">${esc(shortReason(job, v))}</span>
     </div>
   `;
 }
 
-function renderRequirementsBreakdown(reqs) {
-  if (!reqs) return "";
-  const chip = (arr, cls, prefix) =>
-    (arr || []).map((s) => `<span class="chip ${cls}">${prefix} ${esc(s)}</span>`).join("");
-  const mustHtml = chip(reqs.must_have_matched, "chip-match", "✓") + chip(reqs.must_have_missing, "chip-miss", "!");
-  const niceHtml = chip(reqs.nice_matched, "chip-match", "✓") + chip(reqs.nice_missing, "badge-muted", "+");
-  return `
-    <div class="small"><strong>Must-Have:</strong><div class="skills-row">${mustHtml || `<span class="muted">Not separated in JD</span>`}</div></div>
-    <div class="small mt-xs"><strong>Nice-to-Have:</strong><div class="skills-row">${niceHtml || `<span class="muted">None listed</span>`}</div></div>
-  `;
+function relevantProjectsForJob(job) {
+  const projs = (state.profile && state.profile.projects) || [];
+  const matchedLow = new Set((job.matched_skills || []).map((s) => s.toLowerCase()));
+  const trackId = job.best_track_id || "";
+  const scored = projs.map((p) => {
+    const tech = (p.tech || []).map((t) => String(t));
+    const overlap = tech.filter((t) => matchedLow.has(t.toLowerCase()));
+    const inTrack = trackId && (p.tracks || []).includes(trackId) ? 1 : 0;
+    const score = inTrack * 2 + overlap.length;
+    const note = overlap.length ? `${overlap.slice(0, 3).join(", ")} match this job` : (inTrack ? "matches target role track" : "");
+    return { p, score, note };
+  }).filter((x) => x.score > 0);
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 2);
 }
 
 async function selectJob(jobId, openMobile = true) {
   state.selectedJobId = jobId;
-  document.querySelectorAll(".job-row").forEach((el) => el.classList.remove("selected"));
   const data = await api(`/api/jobs/${jobId}`);
   const job = data.job;
   const v = verdictOf(job);
-  const [eligLabel, eligClass] = ELIG_BADGE_MAP[job.eligibility_tag] || ["Unclear", "badge-muted"];
   const fm = data.fresher_meta || {};
-  const metaBadges = [];
   const payText = formatPayOnce(job.salary, fm.compensation);
-  if (payText) metaBadges.push(`<span class="badge badge-good">${esc(payText)}</span>`);
-  if (fm.passout_years && fm.passout_years.length) metaBadges.push(`<span class="badge badge-info">Batch: ${esc(fm.passout_years.join("/"))}</span>`);
-  if (fm.cgpa_cutoff) metaBadges.push(`<span class="badge badge-muted">${esc(fm.cgpa_cutoff)}</span>`);
-  if (fm.backlogs) metaBadges.push(`<span class="badge badge-muted">${esc(fm.backlogs)}</span>`);
-  if (fm.service_bond) metaBadges.push(`<span class="badge badge-warn" title="${esc(fm.service_bond)}">Bond: ${esc(fm.service_bond)}</span>`);
+
+  const heading = v.key === "apply" ? "Why you can apply" : (v.key === "check" ? "Why to check" : "Why this is blocked");
+  const rows = [];
+  rows.push({
+    label: "Location",
+    val: `${esc(job.location || "Remote")} · <span class="reason-quote">${esc(job.eligibility_reason || v.reason)}</span>`,
+  });
+  const expText = job.seniority_tag + (job.years_required !== null ? ` (${job.years_required}+ yrs)` : "");
+  const expEv = (data.evidence || []).find((e) => e.rule === "seniority" || e.rule === "degree" || e.rule === "institute");
+  rows.push({
+    label: "Experience",
+    val: `${esc(expText)}${expEv ? ` · <span class="reason-quote">"${esc(expEv.sentence)}"</span>` : ""}`,
+  });
+  if (payText) {
+    rows.push({ label: "Pay", val: esc(payText) });
+  }
+  if (fm.cgpa_cutoff) rows.push({ label: "Marks", val: esc(fm.cgpa_cutoff) });
+  if (fm.service_bond) rows.push({ label: "Bond", val: esc(fm.service_bond) });
   if (fm.scam_flags && fm.scam_flags.length) {
-    metaBadges.push(`<span class="badge badge-bad">⚠ Scam Warning: ${esc(fm.scam_flags.map((f) => f.flag).join(", "))}</span>`);
+    rows.push({ label: "Scam flag", val: `<span class="error-text">${esc(fm.scam_flags.map((f) => f.flag).join(", "))}</span>` });
   }
 
-  const evidenceHtml = (data.evidence || [])
-    .map((ev) => {
-      const icon = ev.status === "reject" ? "✕" : "✓";
-      const clr = ev.status === "reject" ? "#fca5a5" : "#86efac";
-      return `<div class="small" style="color:${clr};">${icon} <strong>${esc(ev.rule)}:</strong> ${esc(ev.sentence)}</div>`;
-    })
-    .join("");
-
-  const statusOptions = STATUS_OPTIONS.map(
-    (st) => `<option value="${st}" ${job.status === st ? "selected" : ""}>${st.toUpperCase()}</option>`
-  ).join("");
+  const projs = relevantProjectsForJob(job);
+  const projHtml = projs.length
+    ? projs.map((x) => `<div class="proj-item"><strong>${esc(x.p.name.split("–")[0].trim())}</strong> <span>· ${esc(x.note)}</span></div>`).join("")
+    : `<div class="muted small">No direct project overlap detected.</div>`;
 
   const matched = job.matched_skills || [];
   const missing = job.missing_skills || [];
+  const haveChips = matched.map((s) => `<span class="skill-chip skill-have">${esc(s)}</span>`).join("");
+  const missChips = missing.map((s) => `<span class="skill-chip skill-miss">${esc(s)}</span>`).join("");
+
+  const isApplied = job.status === "applied";
   const detailEl = document.getElementById("job-detail");
   detailEl.innerHTML = `
-    <button class="btn btn-secondary mobile-back" onclick="closeMobileDetail()">← Back to jobs</button>
-    <div class="row-between wrap gap-xs">
+    <button class="btn btn-outline mobile-back" onclick="closeMobileDetail()">← Back to jobs</button>
+    <div class="detail-header">
       <div>
-        <h3>${esc(job.title)}</h3>
-        <div class="muted small">${esc(job.company)} • ${esc(job.location || "Remote")} • ${esc(job.source)}</div>
+        <h2 class="detail-title">${esc(job.title)}</h2>
+        <div class="detail-meta">${esc(job.company)} · ${esc(job.location || "Remote")} · ${esc(job.source)}</div>
       </div>
-      <span class="score-pill ${job.match_score >= 65 ? "score-high" : ""}">${esc(formatSkillScore(job))}</span>
+      <div class="detail-actions">
+        ${job.url ? `<a class="btn btn-outline" href="${esc(job.url)}" target="_blank" rel="noopener">Open posting</a>` : ""}
+        <button class="btn btn-outline" onclick="markApplied(${job.id})">${isApplied ? "Applied ✓" : "Mark applied"}</button>
+        <button class="btn btn-primary" onclick="openTailorModal(${job.id})">Tailor resume</button>
+      </div>
     </div>
 
-    <div class="badges mt-xs">
-      <span class="badge ${v.cls}">${v.label}</span>
-      <span class="badge ${eligClass}">${eligLabel}</span>
-      <span class="badge badge-muted">${esc(job.best_track_name || "General")}</span>
-      <span class="badge badge-muted">${esc(job.seniority_tag)}${job.years_required !== null ? ` (${job.years_required}+ yrs)` : ""}</span>
-      <span class="badge badge-info">${matched.length} of ${matched.length + missing.length} listed</span>
-      ${metaBadges.join("")}
+    <div class="card detail-card">
+      <h3 class="card-title">${heading}</h3>
+      <div class="reason-table">
+        ${rows.map((r) => `<div class="reason-row"><strong>${r.label}</strong><div>${r.val}</div></div>`).join("")}
+      </div>
     </div>
 
-    <div class="row wrap gap-xs mt-sm">
-      <button class="btn btn-primary" onclick="openTailorModal(${job.id})">Resume Studio</button>
-      ${job.url ? `<a class="btn btn-secondary" href="${esc(job.url)}" target="_blank" rel="noopener">Open Posting ↗</a>` : ""}
-      <select class="input input-sm" onchange="updateJobStatus(${job.id}, this.value)">${statusOptions}</select>
-      <button class="btn-icon" title="Delete job" onclick="deleteJob(${job.id})">🗑</button>
+    <div class="card detail-card">
+      <h3 class="card-title">Projects to show for this job</h3>
+      <div class="mt-xs">${projHtml}</div>
     </div>
 
-    <div class="subcard mt-sm">
-      <strong class="small">Why this verdict?</strong>
-      <div class="mt-xs">${evidenceHtml || `<span class="muted small">${esc(job.eligibility_reason || "No rule triggered")}</span>`}</div>
+    <div class="card detail-card">
+      <h3 class="card-title">Skills</h3>
+      <div class="skills-line">
+        <span class="skills-label">You have</span>
+        <div class="chips-wrap">${haveChips || `<span class="muted small">None detected</span>`}</div>
+      </div>
+      <div class="skills-line">
+        <span class="skills-label">Do you know?</span>
+        <div class="chips-wrap">
+          ${missChips || `<span class="muted small">All listed skills matched</span>`}
+          ${missing.length ? `<button type="button" class="link-btn" onclick="openTailorModal(${job.id})">I know these</button>` : ""}
+        </div>
+      </div>
     </div>
 
-    <div class="subcard mt-xs">
-      ${renderRequirementsBreakdown(data.requirements)}
-    </div>
-
-    <div class="mt-sm">
-      <strong class="small">Job Description</strong>
-      <div class="jd-text mt-xs">${esc(job.description || "(No description stored)")}</div>
+    <div class="card detail-card">
+      <details class="jd-disclosure">
+        <summary>Full job description</summary>
+        <div class="jd-body">${esc(job.description || "(No description stored)")}</div>
+      </details>
     </div>
   `;
 
   if (openMobile && window.innerWidth <= 860) {
     document.getElementById("split-view").classList.add("show-detail");
-    document.getElementById("tab-jobs").classList.add("detail-open");
   }
-  // Highlight matching row
-  document.getElementById("jobs-list").innerHTML = state.jobs.map(renderJobRow).join("");
+  document.getElementById("jobs-list").innerHTML = state.jobs.map(renderJobCard).join("");
 }
 
 function closeMobileDetail() {
   document.getElementById("split-view").classList.remove("show-detail");
-  document.getElementById("tab-jobs").classList.remove("detail-open");
+}
+
+async function markApplied(jobId) {
+  await api(`/api/jobs/${jobId}`, { method: "PATCH", body: JSON.stringify({ status: "applied" }) });
+  await loadStats();
+  await selectJob(jobId, false);
 }
 
 async function loadJobs() {
-  const params = new URLSearchParams({ limit: "250" });
+  const params = new URLSearchParams({ limit: "300" });
   const q = document.getElementById("filter-q").value.trim();
-  const elig = document.getElementById("filter-eligibility").value;
-  const sen = document.getElementById("filter-seniority").value;
-  const track = document.getElementById("filter-track").value;
   if (q) params.set("q", q);
-  if (elig) params.set("eligibility_tag", elig);
-  if (sen) params.set("seniority_tag", sen);
-  if (track) params.set("track_id", track);
-
   const data = await api(`/api/jobs?${params.toString()}`);
-  const counts = data.verdict_counts || { apply: 0, check: 0, blocked: 0 };
-  document.getElementById("nav-elig-count").textContent = counts.apply || 0;
-  document.getElementById("stat-eligible").textContent = counts.apply || 0;
-  let filtered = data.jobs;
-  if (state.verdictFilter !== "all") {
-    filtered = filtered.filter((j) => verdictOf(j).key === state.verdictFilter);
+
+  // Update verdict counts from single backend verdict
+  const vc = data.verdict_counts || { apply: 0, check: 0, blocked: 0 };
+  document.getElementById("count-apply").textContent = vc.apply || 0;
+  document.getElementById("count-check").textContent = vc.check || 0;
+  document.getElementById("count-blocked").textContent = vc.blocked || 0;
+  document.getElementById("nav-elig-count").textContent = vc.apply || 0;
+
+  let filtered = data.jobs.filter((j) => verdictOf(j).key === state.verdictFilter);
+  if (state.whereFilters.length && state.verdictFilter === "apply") {
+    const whereMatched = filtered.filter(matchesWhereFilter);
+    // Only apply city chips when they actually match at least 1 job, so fresh users aren't greeted by an empty screen
+    if (whereMatched.length > 0) filtered = whereMatched;
   }
   state.jobs = filtered;
 
   const listEl = document.getElementById("jobs-list");
   if (!filtered.length) {
-    listEl.innerHTML = `<div class="empty">No jobs in <strong>${esc(state.verdictFilter)}</strong>. Click <strong>Fetch New ▾</strong> or switch verdict filter.</div>`;
+    listEl.innerHTML = `<div class="empty">No jobs in <strong>${esc(state.verdictFilter)}</strong>. Click <strong>Fetch new</strong> to load jobs.</div>`;
     document.getElementById("job-detail").innerHTML = `<div class="empty">No job selected.</div>`;
     return;
   }
 
-  listEl.innerHTML = filtered.map(renderJobRow).join("");
+  listEl.innerHTML = filtered.map(renderJobCard).join("");
   const keepSelected = filtered.some((j) => j.id === state.selectedJobId);
   if (!keepSelected && window.innerWidth > 860) {
     await selectJob(filtered[0].id, false);
   }
 }
 
+/* ---------- Applications & Skill Gaps ---------- */
 async function loadTracker() {
   const filter = document.getElementById("tracker-status-filter").value;
   const data = await api("/api/jobs?limit=300");
@@ -461,7 +516,7 @@ async function loadTracker() {
   );
   const container = document.getElementById("tracker-list");
   if (!tracked.length) {
-    container.innerHTML = `<div class="card empty">No tracked applications yet. Change any job status to <strong>SAVED</strong> or <strong>APPLIED</strong>.</div>`;
+    container.innerHTML = `<div class="card empty">No tracked applications yet. Click <strong>Mark applied</strong> on any job.</div>`;
     return;
   }
   container.innerHTML = tracked.map((job) => {
@@ -472,12 +527,12 @@ async function loadTracker() {
       <div class="card row-between wrap gap-sm">
         <div>
           <strong>${esc(job.title)}</strong>
-          <div class="muted small">${esc(job.company)} • ${esc(job.location || "Remote")} • Match: ${Math.round(job.match_score)}%</div>
+          <div class="muted small">${esc(job.company)} · ${esc(job.location || "Remote")}</div>
         </div>
         <div class="row wrap gap-xs">
-          <select class="input input-sm" onchange="updateJobStatus(${job.id}, this.value)">${statusOpts}</select>
-          <button class="btn btn-primary" onclick="openTailorModal(${job.id})">Resume Studio</button>
-          ${job.url ? `<a class="btn btn-secondary" href="${esc(job.url)}" target="_blank" rel="noopener">Open ↗</a>` : ""}
+          <select class="input" onchange="updateJobStatus(${job.id}, this.value)">${statusOpts}</select>
+          <button class="btn btn-primary" onclick="openTailorModal(${job.id})">Tailor resume</button>
+          ${job.url ? `<a class="btn btn-outline" href="${esc(job.url)}" target="_blank" rel="noopener">Open ↗</a>` : ""}
         </div>
       </div>
     `;
@@ -505,6 +560,7 @@ async function loadSkillGaps() {
     `).join("");
 }
 
+/* ---------- Fetch & Manual JD ---------- */
 async function fetchLiveJobs() {
   const btn = document.getElementById("btn-fetch");
   const status = document.getElementById("fetch-status");
@@ -522,9 +578,9 @@ async function fetchLiveJobs() {
       body: JSON.stringify({ query, sources, limit_per_source: 25 }),
     });
     const details = Object.entries(res.sources)
-      .map(([k, v]) => (v.error ? `${k}: err` : `${k}: ${v.fetched}`))
-      .join(" | ");
-    status.textContent = `Added ${res.summary.inserted} new, updated ${res.summary.updated}. (${details})`;
+      .map(([k, v]) => (v.error ? `${k}: ${v.fetched} (err)` : `${k}: ${v.fetched}`))
+      .join(" · ");
+    status.textContent = `Added ${res.summary.inserted} new in ${res.summary.elapsed_sec || 0}s. ${details}`;
     await loadStats();
     await loadJobs();
   } catch (e) {
@@ -537,13 +593,6 @@ async function fetchLiveJobs() {
 async function updateJobStatus(jobId, status) {
   await api(`/api/jobs/${jobId}`, { method: "PATCH", body: JSON.stringify({ status }) });
   await loadStats();
-}
-
-async function deleteJob(jobId) {
-  await api(`/api/jobs/${jobId}`, { method: "DELETE" });
-  if (state.selectedJobId === jobId) state.selectedJobId = null;
-  await loadStats();
-  await loadJobs();
 }
 
 function openManualModal() {
@@ -565,7 +614,7 @@ async function submitManualJob() {
     visa_flag: document.getElementById("m-visa").checked,
   };
   if (!payload.title || !payload.company) {
-    errEl.textContent = "Please enter both Job Title and Company Name.";
+    errEl.textContent = "Please enter both Job title and Company name.";
     return;
   }
   const btn = document.getElementById("btn-submit-manual");
@@ -574,16 +623,14 @@ async function submitManualJob() {
     const saved = await api("/api/jobs/manual", { method: "POST", body: JSON.stringify(payload) });
     closeManualModal();
     ["m-title", "m-company", "m-url", "m-desc"].forEach((id) => (document.getElementById(id).value = ""));
-    // Always switch to "All" so the newly saved job is visible & open even if it is Check or Blocked.
-    state.verdictFilter = "all";
-    document.querySelectorAll(".pill").forEach((p) => {
-      p.classList.toggle("active", p.dataset.verdict === "all");
+    const targetVerdict = (saved && saved.verdict) || "check";
+    state.verdictFilter = targetVerdict;
+    document.querySelectorAll(".verdict-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.verdict === targetVerdict);
     });
     await loadStats();
     await loadJobs();
-    if (saved && saved.id) {
-      await selectJob(saved.id, true);
-    }
+    if (saved && saved.id) await selectJob(saved.id, true);
   } catch (e) {
     errEl.textContent = `Save failed: ${e.message}`;
   } finally {
@@ -591,6 +638,7 @@ async function submitManualJob() {
   }
 }
 
+/* ---------- Resume Studio ---------- */
 function renderStudioChecklist(containerId, items, selectedIndices, clsName) {
   const wrap = document.getElementById(containerId);
   const selectedSet = new Set(selectedIndices || []);
@@ -599,9 +647,9 @@ function renderStudioChecklist(containerId, items, selectedIndices, clsName) {
     return;
   }
   wrap.innerHTML = items.map(
-    (item) => `<label class="check chip chip-match" style="cursor:pointer; flex-direction:column; align-items:flex-start; gap:2px;">
+    (item) => `<label class="check skill-chip skill-have" style="cursor:pointer; flex-direction:column; align-items:flex-start; gap:2px;">
       <span><input type="checkbox" class="${clsName}" value="${item.index}" ${selectedSet.has(item.index) ? "checked" : ""} /> ${esc(item.label)}</span>
-      ${item.reason ? `<span class="muted" style="font-size:10.5px;">Why: ${esc(item.reason)}</span>` : ""}
+      ${item.reason ? `<span style="font-size:10.5px; opacity:0.85;">Why: ${esc(item.reason)}</span>` : ""}
     </label>`
   ).join("");
 }
@@ -609,8 +657,8 @@ function renderStudioChecklist(containerId, items, selectedIndices, clsName) {
 function renderSkillLines(skillLines) {
   document.getElementById("studio-skill-lines").innerHTML = (skillLines || [])
     .map((sl, idx) => `<div class="row gap-xs w-full">
-      <input class="input input-sm studio-skill-label" data-idx="${idx}" style="width:170px;" value="${esc(sl.label)}" />
-      <input class="input input-sm studio-skill-items flex-1" data-idx="${idx}" value="${esc(sl.items)}" />
+      <input class="input studio-skill-label" data-idx="${idx}" style="width:170px;" value="${esc(sl.label)}" />
+      <input class="input studio-skill-items flex-1" data-idx="${idx}" value="${esc(sl.items)}" />
     </div>`).join("");
 }
 
@@ -630,7 +678,7 @@ async function loadTailorDraft() {
     document.getElementById("studio-headline").value = d.headline || "";
     document.getElementById("studio-summary").value = d.summary || "";
     badge.textContent = d.summary_used_ollama
-      ? "⚠ AI-generated (unverified — check every claim against your profile)"
+      ? "⚠ AI-generated (unverified — check every claim)"
       : "Deterministic summary (verified facts only)";
     renderStudioChecklist("studio-exp-list", res.options.experience, d.selected_experience, "studio-exp-check");
     renderStudioChecklist("studio-proj-list", res.options.projects, d.selected_projects, "studio-proj-check");
@@ -644,17 +692,23 @@ async function loadTailorDraft() {
 async function openTailorModal(jobId) {
   const data = await api(`/api/jobs/${jobId}`);
   state.activeTailorJob = data.job;
-  document.getElementById("tailor-title").textContent = `Resume Studio: ${data.job.title}`;
-  document.getElementById("tailor-subtitle").textContent = `${data.job.company} • ${formatSkillScore(data.job)}`;
+  document.getElementById("tailor-title").textContent = `Tailor resume: ${data.job.title}`;
+  document.getElementById("tailor-subtitle").textContent = `${data.job.company} · ${skillRatioLabel(data.job)}`;
   const trackSel = document.getElementById("tailor-track");
   if (data.job.best_track_id) trackSel.value = data.job.best_track_id;
-  document.getElementById("studio-fit-breakdown").innerHTML = renderRequirementsBreakdown(data.requirements);
+
+  const reqs = data.requirements || {};
+  const chip = (arr, cls) => (arr || []).map((s) => `<span class="skill-chip ${cls}">${esc(s)}</span>`).join("");
+  document.getElementById("studio-fit-breakdown").innerHTML = `
+    <div class="small"><strong>Must-have:</strong><div class="chips-wrap mt-xs">${chip(reqs.must_have_matched, "skill-have") + chip(reqs.must_have_missing, "skill-miss") || `<span class="muted">Not separated</span>`}</div></div>
+    <div class="small mt-xs"><strong>Nice-to-have:</strong><div class="chips-wrap mt-xs">${chip(reqs.nice_matched, "skill-have") + chip(reqs.nice_missing, "pill-soft") || `<span class="muted">None listed</span>`}</div></div>
+  `;
 
   const missingWrap = document.getElementById("tailor-missing-skills");
   const missing = data.job.missing_skills || [];
   missingWrap.innerHTML = missing.length
-    ? missing.map((s) => `<label class="check chip chip-miss" style="cursor:pointer;"><input type="checkbox" class="tailor-skill-check" value="${esc(s)}" /> ${esc(s)}</label>`).join("")
-    : `<span class="muted small">No missing catalog skills detected.</span>`;
+    ? missing.map((s) => `<label class="check skill-chip skill-miss" style="cursor:pointer;"><input type="checkbox" class="tailor-skill-check" value="${esc(s)}" /> ${esc(s)}</label>`).join("")
+    : `<span class="muted small">No missing catalog skills.</span>`;
   document.getElementById("tailor-custom-skills").value = "";
   document.getElementById("prefill-status").textContent = "";
   document.getElementById("tailor-result").classList.add("hidden");
@@ -698,8 +752,8 @@ async function generatePack() {
     document.getElementById("tailor-pdf-link").href = res.download_url;
     document.getElementById("tailor-cover-note").value = res.cover_note;
     const badge = document.getElementById("tailor-engine-badge");
-    badge.textContent = res.used_ollama ? "PDF + AI note (unverified — review before sending)" : "PDF + deterministic cover note ready";
-    badge.className = res.used_ollama ? "badge badge-warn" : "badge badge-good";
+    badge.textContent = res.used_ollama ? "PDF + AI note (unverified)" : "PDF + cover note ready";
+    badge.className = res.used_ollama ? "pill-badge pill-warn" : "pill-badge pill-good";
     document.getElementById("tailor-result").classList.remove("hidden");
     if (res.saved_to_profile && res.saved_to_profile.length) {
       await loadProfile();
@@ -708,7 +762,7 @@ async function generatePack() {
     }
   } finally {
     btn.disabled = false;
-    btn.textContent = "Export 1-Page PDF + Note";
+    btn.textContent = "Export PDF + note";
   }
 }
 
@@ -732,20 +786,30 @@ function updatePortalLinks() {
   document.getElementById("link-linkedin").href = `https://www.linkedin.com/jobs/search/?keywords=${enc}&location=India&f_E=1%2C2`;
   document.getElementById("link-internshala").href = `https://internshala.com/jobs/${slug}-jobs/`;
   document.getElementById("link-wellfound").href = `https://wellfound.com/jobs?role=${enc}`;
-  document.getElementById("link-unstop").href = `https://unstop.com/jobs?searchTerm=${enc}`;
-  document.getElementById("link-indeed").href = `https://in.indeed.com/jobs?q=${enc}&l=India`;
 }
 
+/* ---------- Boot ---------- */
 document.addEventListener("DOMContentLoaded", async () => {
+  initTheme();
   initTabs();
+  renderWhereChips();
+
   document.getElementById("btn-toggle-fetch").addEventListener("click", () => {
     document.getElementById("fetch-drawer").classList.toggle("hidden");
   });
-  document.querySelectorAll(".pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      document.querySelectorAll(".pill").forEach((p) => p.classList.remove("active"));
-      pill.classList.add("active");
-      state.verdictFilter = pill.dataset.verdict;
+  document.getElementById("btn-add-where").addEventListener("click", () => {
+    const val = window.prompt("Add city or state (e.g. Pune, Chennai, Mumbai):");
+    if (val && val.trim()) {
+      state.whereFilters.push(val.trim());
+      renderWhereChips();
+      loadJobs();
+    }
+  });
+  document.querySelectorAll(".verdict-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".verdict-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.verdictFilter = btn.dataset.verdict;
       loadJobs();
     });
   });
@@ -754,7 +818,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-open-manual").addEventListener("click", openManualModal);
   document.getElementById("btn-submit-manual").addEventListener("click", submitManualJob);
   document.getElementById("btn-save-profile").addEventListener("click", saveProfile);
-  document.getElementById("btn-toggle-json").addEventListener("click", toggleProfileMode);
+  document.getElementById("btn-mode-form").addEventListener("click", () => setProfileMode(false));
+  document.getElementById("btn-toggle-json").addEventListener("click", () => setProfileMode(true));
   document.getElementById("profile-pdf-upload").addEventListener("change", uploadProfilePdf);
   document.getElementById("btn-refresh-gaps").addEventListener("click", loadSkillGaps);
   document.getElementById("gaps-track").addEventListener("change", loadSkillGaps);
@@ -766,11 +831,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-copy-cover").addEventListener("click", () => {
     navigator.clipboard.writeText(document.getElementById("tailor-cover-note").value);
   });
-
-  ["filter-q", "filter-eligibility", "filter-seniority", "filter-track"].forEach((id) => {
-    document.getElementById(id).addEventListener("input", loadJobs);
-    document.getElementById(id).addEventListener("change", loadJobs);
-  });
+  document.getElementById("filter-q").addEventListener("input", loadJobs);
   document.getElementById("fetch-query").addEventListener("input", updatePortalLinks);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -780,7 +841,6 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   updatePortalLinks();
-  await loadHealth();
   await loadProfile();
   await loadStats();
   await loadJobs();
