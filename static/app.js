@@ -89,10 +89,40 @@ function skillRatioLabel(job) {
   return `${matched} of ${total} skills`;
 }
 
+const LOCATION_OPTIONS = [
+  "Remote",
+  "Hyderabad", "Bengaluru", "Chennai", "Pune", "Mumbai", "Navi Mumbai",
+  "Noida", "Gurugram", "Delhi", "Kolkata", "Ahmedabad", "Kochi",
+  "Coimbatore", "Jaipur", "Indore", "Chandigarh", "Thiruvananthapuram",
+  "Visakhapatnam", "Nagpur", "Mysuru", "Surat",
+  "Telangana", "Karnataka", "Maharashtra", "Tamil Nadu",
+  "Andhra Pradesh", "Kerala", "Gujarat", "Rajasthan", "Uttar Pradesh",
+  "Haryana", "West Bengal", "Madhya Pradesh", "Punjab", "India",
+];
+
+function cleanEvidence(s) {
+  return String(s || "").replace(/\*\*/g, "").replace(/^(?:[\*\•\-–—]\s+)+/, "").replace(/\s+/g, " ").trim();
+}
+
 function shortReason(job, v) {
   if (v.key === "apply") return `Eligible · ${skillRatioLabel(job)}`;
   const r = String(v.reason || "");
-  if (/scam|fee|deposit|training charges/i.test(r)) return `${v.label} · asks for a fee`;
+  if (/registration fee/i.test(r)) return `${v.label} · registration fee`;
+  if (/security deposit/i.test(r)) return `${v.label} · security deposit`;
+  if (/pay for training/i.test(r)) return `${v.label} · pay for training`;
+  if (/upfront payment/i.test(r)) return `${v.label} · upfront payment`;
+  if (/free-mail contact/i.test(r)) return `${v.label} · free-mail contact`;
+  if (/whatsapp\/telegram/i.test(r)) return `${v.label} · WhatsApp/Telegram`;
+  if (/unrealistic pay/i.test(r)) return `${v.label} · unrealistic pay`;
+  if (/missing company site/i.test(r)) return `${v.label} · missing site`;
+  if (/scam warning:/i.test(r)) {
+    const flagPart = r.replace(/^.*scam warning:\s*/i, "").split(",")[0].trim();
+    return `${v.label} · ${flagPart.toLowerCase()}`;
+  }
+  if (/verify listing:/i.test(r)) {
+    const flagPart = r.replace(/^.*verify listing:\s*/i, "").split(",")[0].trim();
+    return `${v.label} · ${flagPart.toLowerCase()}`;
+  }
   if (/no visa|unable to.*sponsor|sponsorship.*not/i.test(r)) return `${v.label} · no visa sponsorship`;
   if (/master'?s|phd/i.test(r)) return `${v.label} · requires Master's`;
   if (/institute|iit/i.test(r)) return `${v.label} · institute limit`;
@@ -106,16 +136,69 @@ function shortReason(job, v) {
   return v.label;
 }
 
+const STATE_ALIASES = {
+  hyderabad: ["hyderabad", "ts, india", "telangana"],
+  bengaluru: ["bengaluru", "bangalore", "ka, india", "karnataka"],
+  chennai: ["chennai", "tn, india", "tamil nadu"],
+  pune: ["pune", "mh, india"],
+  mumbai: ["mumbai", "navi mumbai", "thane", "mh, india"],
+  noida: ["noida", "up, india"],
+  gurugram: ["gurugram", "gurgaon", "hr, india", "haryana"],
+  delhi: ["delhi", "new delhi", "dl, india", "ncr"],
+  kolkata: ["kolkata", "wb, india", "west bengal"],
+  telangana: ["telangana", "ts, india", "hyderabad"],
+  karnataka: ["karnataka", "ka, india", "bengaluru", "bangalore", "mysuru"],
+  maharashtra: ["maharashtra", "mh, india", "pune", "mumbai", "nagpur"],
+  "tamil nadu": ["tamil nadu", "tn, india", "chennai", "coimbatore"],
+  "andhra pradesh": ["andhra pradesh", "ap, india", "visakhapatnam", "vizag"],
+  kerala: ["kerala", "kl, india", "kochi", "trivandrum", "thiruvananthapuram"],
+  gujarat: ["gujarat", "gj, india", "ahmedabad", "surat"],
+  india: ["india"],
+};
+
 function matchesWhereFilter(job) {
   if (!state.whereFilters.length) return true;
   const hay = `${job.location || ""} ${job.eligibility_tag || ""} ${job.remote_flag ? "remote" : ""}`.toLowerCase();
   return state.whereFilters.some((w) => {
     const wl = w.toLowerCase();
     if (wl === "remote") return hay.includes("remote") || hay.includes("worldwide");
-    if (wl === "hyderabad") return hay.includes("hyderabad") || hay.includes("ts, india") || hay.includes("telangana");
-    if (wl === "bengaluru") return hay.includes("bengaluru") || hay.includes("bangalore") || hay.includes("ka, india") || hay.includes("karnataka");
+    const aliases = STATE_ALIASES[wl];
+    if (aliases) return aliases.some((a) => hay.includes(a));
     return hay.includes(wl);
   });
+}
+
+function renderLocationPicker() {
+  const optsEl = document.getElementById("loc-options");
+  if (!optsEl) return;
+  const term = (document.getElementById("loc-search")?.value || "").trim().toLowerCase();
+  const selectedLow = new Set(state.whereFilters.map((w) => w.toLowerCase()));
+  const filtered = LOCATION_OPTIONS.filter((opt) => !term || opt.toLowerCase().includes(term));
+  optsEl.innerHTML = filtered.map((opt) => {
+    const checked = selectedLow.has(opt.toLowerCase()) ? "checked" : "";
+    return `<label class="check small"><input type="checkbox" class="loc-opt-cb" value="${esc(opt)}" ${checked} /> ${esc(opt)}</label>`;
+  }).join("");
+  optsEl.querySelectorAll(".loc-opt-cb").forEach((cb) => {
+    cb.addEventListener("change", () => {
+      const val = cb.value;
+      if (cb.checked) {
+        if (!state.whereFilters.some((w) => w.toLowerCase() === val.toLowerCase())) {
+          state.whereFilters.push(val);
+        }
+      } else {
+        state.whereFilters = state.whereFilters.filter((w) => w.toLowerCase() !== val.toLowerCase());
+      }
+      renderWhereChips();
+      loadJobs();
+    });
+  });
+}
+
+function clearWhereFilters() {
+  state.whereFilters = [];
+  renderWhereChips();
+  renderLocationPicker();
+  loadJobs();
 }
 
 function renderWhereChips() {
@@ -319,8 +402,40 @@ async function loadProfile() {
   populateTrackSelects();
 }
 
+let rescorePollTimer = null;
+
+async function pollRescoreStatus() {
+  const wrap = document.getElementById("rescore-progress-wrap");
+  const textEl = document.getElementById("rescore-progress-text");
+  const pctEl = document.getElementById("rescore-progress-pct");
+  const barEl = document.getElementById("rescore-progress-bar");
+  const status = document.getElementById("profile-status");
+  if (!wrap) return;
+  wrap.classList.remove("hidden");
+  try {
+    const st = await api("/api/rescore/status");
+    const pct = st.percent ?? 0;
+    if (barEl) barEl.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
+    if (st.running) {
+      if (textEl) textEl.textContent = `Re-scoring ${st.done} / ${st.total || "?"} jobs in background...`;
+      rescorePollTimer = setTimeout(pollRescoreStatus, 400);
+    } else if (st.error) {
+      if (textEl) textEl.textContent = `Re-score failed: ${st.error}`;
+    } else {
+      if (textEl) textEl.textContent = `Re-scored ${st.done} jobs in ${st.elapsed_ms || 0} ms`;
+      if (status) status.textContent = `Saved! Re-scored ${st.done} jobs (${st.elapsed_ms || 0} ms).`;
+      await loadStats();
+      await loadJobs();
+    }
+  } catch (e) {
+    if (textEl) textEl.textContent = `Status error: ${e.message}`;
+  }
+}
+
 async function saveProfile() {
   const status = document.getElementById("profile-status");
+  if (rescorePollTimer) { clearTimeout(rescorePollTimer); rescorePollTimer = null; }
   try {
     const parsed = state.profileJsonMode
       ? JSON.parse(document.getElementById("profile-json").value)
@@ -330,9 +445,8 @@ async function saveProfile() {
     document.getElementById("profile-json").value = JSON.stringify(data.profile, null, 2);
     populateProfileForm(data.profile);
     populateTrackSelects();
-    status.textContent = `Saved! Re-scored ${data.rescored_jobs} jobs (${data.flat_skills.length} skills).`;
-    await loadStats();
-    await loadJobs();
+    status.textContent = `Saved in ${data.timing_ms || 0} ms. Re-scoring jobs in background...`;
+    pollRescoreStatus();
   } catch (e) {
     status.textContent = `Error: ${e.message}`;
   }
@@ -442,11 +556,11 @@ async function selectJob(jobId, openMobile = true) {
     rows.push({ label: "Pay", val: esc(payText) });
   }
   if (fm.cgpa_cutoff) rows.push({ label: "Marks", val: esc(fm.cgpa_cutoff) });
-  if (fm.service_bond) rows.push({ label: "Bond", val: esc(fm.service_bond) });
+  if (fm.service_bond) rows.push({ label: "Bond", val: esc(cleanEvidence(fm.service_bond)) });
   if (fm.scam_flags && fm.scam_flags.length) {
     const scamHtml = fm.scam_flags
       .map((f) => {
-        const sent = f.sentence || f.snippet || "";
+        const sent = cleanEvidence(f.sentence || f.snippet || "");
         return `<div><span class="error-text">${esc(f.flag)}</span>${sent ? ` · <span class="reason-quote">"${esc(sent)}"</span>` : ""}</div>`;
       })
       .join("");
@@ -469,7 +583,7 @@ async function selectJob(jobId, openMobile = true) {
   const checklistHtml = checklist.length
     ? checklist.map((c) => {
       const displayVal = c.key === "stipend" && c.status === "pass" ? (formatPayOnce(c.jd_value, "") || c.jd_value) : c.jd_value;
-      const cleanEv = String(c.evidence || "").replace(/^\*+\s*/, "").replace(/\*\*/g, "").trim();
+      const cleanEv = cleanEvidence(c.evidence || "");
       return `
       <div class="reason-row">
         <strong>${esc(c.label)}</strong>
@@ -611,16 +725,17 @@ async function loadJobs() {
   document.getElementById("nav-elig-count").textContent = vc.apply || 0;
 
   let filtered = data.jobs.filter((j) => verdictOf(j).key === state.verdictFilter);
-  if (state.whereFilters.length && state.verdictFilter === "apply") {
-    const whereMatched = filtered.filter(matchesWhereFilter);
-    // Only apply city chips when they actually match at least 1 job, so fresh users aren't greeted by an empty screen
-    if (whereMatched.length > 0) filtered = whereMatched;
+  if (state.whereFilters.length) {
+    filtered = filtered.filter(matchesWhereFilter);
   }
   state.jobs = filtered;
 
   const listEl = document.getElementById("jobs-list");
   if (!filtered.length) {
-    listEl.innerHTML = `<div class="empty">No jobs in <strong>${esc(state.verdictFilter)}</strong>. Click <strong>Fetch new</strong> to load jobs.</div>`;
+    const clearBtn = state.whereFilters.length
+      ? ` <button type="button" class="link-btn" onclick="clearWhereFilters()">Clear location filter</button>`
+      : "";
+    listEl.innerHTML = `<div class="empty">No jobs match in <strong>${esc(state.verdictFilter)}</strong>.${clearBtn}</div>`;
     document.getElementById("job-detail").innerHTML = `<div class="empty">No job selected.</div>`;
     return;
   }
@@ -1056,12 +1171,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   const fetchQueryInput = document.getElementById("fetch-query");
   if (fetchQueryInput) fetchQueryInput.addEventListener("input", previewExpandedQueries);
   document.getElementById("btn-add-where").addEventListener("click", () => {
-    const val = window.prompt("Add city or state (e.g. Pune, Chennai, Mumbai):");
-    if (val && val.trim()) {
-      state.whereFilters.push(val.trim());
-      renderWhereChips();
-      loadJobs();
+    const picker = document.getElementById("location-picker");
+    picker.classList.toggle("hidden");
+    if (!picker.classList.contains("hidden")) {
+      renderLocationPicker();
+      document.getElementById("loc-search")?.focus();
     }
+  });
+  document.getElementById("loc-search")?.addEventListener("input", renderLocationPicker);
+  document.getElementById("btn-loc-clear")?.addEventListener("click", clearWhereFilters);
+  document.getElementById("btn-loc-done")?.addEventListener("click", () => {
+    document.getElementById("location-picker")?.classList.add("hidden");
   });
   document.querySelectorAll(".verdict-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

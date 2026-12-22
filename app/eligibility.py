@@ -450,12 +450,19 @@ def classify_location_eligibility(
     return TAG_UNCLEAR, "Location / remote eligibility unclear"
 
 
+def _clean_evidence_str(text: str) -> str:
+    s = str(text or "").strip()
+    s = s.replace("**", "")
+    s = re.sub(r"^(?:[\*\•\-–—]\s+)+", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def find_evidence_sentence(text: str, pattern: str) -> str:
     """Return the shortest JD sentence/line matching a regex pattern (for transparent verdicts)."""
     if not text:
         return ""
-    for chunk in re.split(r"[\n\r.!?;]+", text):
-        c = re.sub(r"\s+", " ", chunk).strip()
+    for chunk in re.split(r"[\n\r!?;]+|(?<!\d)\.(?=\s|$)", text):
+        c = _clean_evidence_str(chunk)
         if c and re.search(pattern, c, re.IGNORECASE):
             return c[:160]
     return ""
@@ -475,6 +482,15 @@ def _check_institute_restriction(text: str, preferences: dict[str, Any]) -> tupl
     return None, ""
 
 
+FEE_SCAM_FLAGS = {"Registration fee", "Security deposit", "Pay for training", "Upfront payment"}
+STRONG_SCAM_FLAGS = FEE_SCAM_FLAGS | {
+    "Free-mail contact",
+    "WhatsApp/Telegram-only",
+    "Unrealistic pay",
+    "Missing company site",
+}
+
+
 def compute_verdict(
     job: dict[str, Any],
     scam_flags: list[dict[str, str]] | None = None,
@@ -488,11 +504,22 @@ def compute_verdict(
             "verdict_reason": str(job.get("eligibility_reason") or "Failed eligibility gate"),
         }
     if flags:
-        names = ", ".join(f.get("flag", "Scam signal") for f in flags)
+        flag_names = [str(f.get("flag") or "Scam signal") for f in flags]
+        unique_names = list(dict.fromkeys(flag_names))
+        has_fee = any(n in FEE_SCAM_FLAGS for n in unique_names)
+        strong_count = sum(1 for n in unique_names if n in STRONG_SCAM_FLAGS)
+        label_str = ", ".join(unique_names)
+        if has_fee or strong_count >= 2:
+            return {
+                "verdict": "blocked",
+                "verdict_label": "Blocked",
+                "verdict_reason": f"Scam warning: {label_str}",
+            }
+        # A single soft/contact flag (e.g. free-mail or WhatsApp alone) is Check, not Blocked.
         return {
-            "verdict": "blocked",
-            "verdict_label": "Blocked",
-            "verdict_reason": f"Scam warning: {names}",
+            "verdict": "check",
+            "verdict_label": "Check",
+            "verdict_reason": f"Verify listing: {label_str}",
         }
     if job.get("eligibility_tag") == TAG_UNCLEAR:
         return {

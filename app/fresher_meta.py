@@ -75,10 +75,16 @@ NEGATED_SCAM_PREFIX_RE = re.compile(r"\b(?:no|zero|free|without|never|do\s+not|d
 _SENT_SPLIT_RE = re.compile(r"[\n\r!?;]+|(?<!\d)\.(?=\s|$)")
 
 
+def _clean_text(s: str) -> str:
+    txt = str(s or "").replace("**", "")
+    txt = re.sub(r"^(?:[\*\•\-–—]\s+)+", "", txt.strip())
+    return re.sub(r"\s+", " ", txt).strip()
+
+
 def _find_sentence(text: str, pattern: str | re.Pattern[str]) -> str:
     rx = pattern if isinstance(pattern, re.Pattern) else re.compile(pattern, re.IGNORECASE)
     for chunk in _SENT_SPLIT_RE.split(text or ""):
-        c = re.sub(r"\s+", " ", chunk).strip()
+        c = _clean_text(chunk)
         if c and rx.search(c):
             return c[:160]
     return ""
@@ -121,9 +127,9 @@ def build_fresher_checklist(
     # 1. Batch / passout year
     batch_years = [int(y) for y in meta.get("passout_years") or [] if str(y).isdigit()]
     batch_sent = ""
-    for chunk in re.split(r"[\n\r.!?;]+", text):
+    for chunk in _SENT_SPLIT_RE.split(text):
         if PASSOUT_CONTEXT_RE.search(chunk) and PASSOUT_RE.search(chunk):
-            batch_sent = re.sub(r"\s+", " ", chunk).strip()[:160]
+            batch_sent = _clean_text(chunk)[:160]
             break
     if batch_years:
         jd_label = "/".join(str(y) for y in sorted(batch_years))
@@ -237,11 +243,11 @@ def build_fresher_checklist(
     comp = str(meta.get("compensation") or "")
     sal_clean = str(salary or "").strip()
     comp_sent = ""
-    for chunk in re.split(r"[\n\r.!?;]+", text):
+    for chunk in _SENT_SPLIT_RE.split(text):
         if FEE_LINE_RE.search(chunk):
             continue
         if any(p.search(chunk) for p in COMP_PATTERNS):
-            comp_sent = re.sub(r"\s+", " ", chunk).strip()[:160]
+            comp_sent = _clean_text(chunk)[:160]
             break
     if comp or sal_clean:
         rows.append({
@@ -311,19 +317,19 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
     service_bond = ""
     bm = BOND_RE.search(text)
     if bm:
-        snippet = re.sub(r"\s+", " ", bm.group(1)).strip()
+        snippet = _clean_text(bm.group(1))
         if not re.search(r"\bno\s+(?:service\s+)?(?:bond|agreement)\b", snippet, re.IGNORECASE):
             service_bond = snippet[:100]
 
     # Stipend / CTC (skip lines discussing registration/upfront fees so a scam fee is never shown as pay!)
     compensation = ""
-    for chunk in re.split(r"[\n\r.!?;]+", text):
+    for chunk in _SENT_SPLIT_RE.split(text):
         if FEE_LINE_RE.search(chunk):
             continue
         for pat in COMP_PATTERNS:
             m = pat.search(chunk)
             if m:
-                val = re.sub(r"\s+", " ", m.group(0)).strip()
+                val = _clean_text(m.group(0))
                 if len(val) >= 4:
                     compensation = val[:60]
                     break
@@ -343,7 +349,7 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
                 continue
             if label == "Registration fee" and NON_SCAM_CONTEXT_RE.search(chunk):
                 continue
-            sent = re.sub(r"\s+", " ", chunk).strip()[:160]
+            sent = _clean_text(chunk)[:160]
             if label not in seen_flags:
                 seen_flags.add(label)
                 scam_flags.append({"flag": label, "snippet": m.group(0).strip(), "sentence": sent})
@@ -354,7 +360,7 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
         for chunk in _SENT_SPLIT_RE.split(text):
             if FEE_LINE_RE.search(chunk):
                 continue
-            c_clean = re.sub(r"\s+", " ", chunk).strip()
+            c_clean = _clean_text(chunk)
             if not c_clean:
                 continue
             um = UNREALISTIC_PAY_RE.search(c_clean)

@@ -922,7 +922,7 @@ def test_theme_switch_and_persistence_markup():
     assert '[data-theme="dark"]' in css
 
     # Exact v2 labels present
-    for label in ("Applications", "Skills to learn", "Fetch new", "Where:", "+ Add city or state", "Tailor resume", "Why you can apply", "Projects to show for this job", "Full job description"):
+    for label in ("Applications", "Skills to learn", "Fetch new", "Where:", "+ Filter locations", "Tailor resume", "Why you can apply", "Projects to show for this job", "Full job description"):
         assert label in html or label in js, f"Missing design v2 label: {label}"
 
 
@@ -1116,6 +1116,99 @@ def test_item5_extra_scam_signals_with_sentences():
     # 5. Legit company posting with realistic fresher pay should NOT trigger scam flags
     r5 = extract_fresher_meta("Software Trainee", "Stipend Rs 15,000 per month. Send inquiries to careers@acme.in. We do not charge any fee.")
     assert r5["scam_flags"] == []
+
+
+def test_six_refinements_verdicts_location_rescore_clean_expand_timing(tmp_path: Path, monkeypatch):
+    import time
+    from app.eligibility import compute_verdict
+    from app.fresher_meta import build_fresher_checklist, extract_fresher_meta
+    from app.sources.query_expansion import expand_queries_by_track
+
+    # 1. Free-mail or WhatsApp alone => Check (not Blocked); fee OR 2+ strong flags => Blocked
+    base_job = {"is_eligible": True, "eligibility_tag": "india_location", "match_score": 80.0}
+    v_gmail = compute_verdict(base_job, [{"flag": "Free-mail contact", "sentence": "send to hr@gmail.com"}])
+    assert v_gmail["verdict"] == "check"
+    assert "Free-mail contact" in v_gmail["verdict_reason"]
+
+    v_wa = compute_verdict(base_job, [{"flag": "WhatsApp/Telegram-only", "sentence": "whatsapp only"}])
+    assert v_wa["verdict"] == "check"
+    assert "WhatsApp/Telegram-only" in v_wa["verdict_reason"]
+
+    v_fee = compute_verdict(base_job, [{"flag": "Registration fee", "sentence": "registration fee Rs 500"}])
+    assert v_fee["verdict"] == "blocked"
+    assert "Registration fee" in v_fee["verdict_reason"]
+
+    v_two = compute_verdict(base_job, [
+        {"flag": "Free-mail contact", "sentence": "hr@gmail.com"},
+        {"flag": "WhatsApp/Telegram-only", "sentence": "whatsapp only"},
+    ])
+    assert v_two["verdict"] == "blocked"
+    assert "Free-mail contact" in v_two["verdict_reason"]
+
+    # 2. UI has searchable multi-select location picker + strict chip filtering
+    html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text("utf-8")
+    js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text("utf-8")
+    assert 'id="location-picker"' in html
+    assert 'id="loc-search"' in html
+    assert "renderLocationPicker" in js
+    assert "Clear location filter" in js
+
+    # 4. Leading "* " stripped from bond, pay, and evidence text
+    desc = "* Bond: 18 months.\n* Stipend: Rs 12,000 per month.\n* Send inquiries to hr@gmail.com."
+    fm = extract_fresher_meta("Trainee", desc)
+    assert not fm["service_bond"].startswith("*")
+    assert not fm["compensation"].startswith("*")
+    checklist = build_fresher_checklist("Trainee", desc, profile={"education": [{"dates": "2022-2026", "score": "8.2"}]})
+    for row in checklist:
+        assert not row["evidence"].startswith("*"), f"Leading * in {row}"
+    for flag in fm["scam_flags"]:
+        assert not flag["sentence"].startswith("*")
+
+    # 5. Query expansion keeps own keyword first, caps at 4, drops odd mixes like "Data GET"
+    prof_tracks = {
+        "role_tracks": [
+            {"id": "data", "name": "Data / AI / Analytics"},
+            {"id": "cyber", "name": "Cybersecurity"},
+            {"id": "qa", "name": "QA Automation"},
+        ]
+    }
+    exp = expand_queries_by_track("python fresher", prof_tracks, max_queries=4)
+    assert exp["queries"][0] == "python fresher"
+    assert len(exp["queries"]) <= 4
+    assert all("Data GET" not in q for q in exp["by_track"]["data"]["queries"])
+    assert all("Cybersecurity GET" not in q for q in exp["by_track"]["cyber"]["queries"])
+    assert any("QA GET" == q for q in exp["by_track"]["qa"]["queries"])
+
+    # 3 & 6. Profile save returns fast with background rescore + timing headers on /api/jobs, /api/stats, PUT /api/profile
+    db_file = tmp_path / "timing.db"
+    prof_file = tmp_path / "profile.yaml"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    monkeypatch.setattr("app.profile.PROFILE_PATH", prof_file)
+    init_db(db_file)
+    with TestClient(main.app) as client:
+        r_jobs = client.get("/api/jobs")
+        assert r_jobs.status_code == 200
+        assert "x-timing-ms" in r_jobs.headers
+        assert "timing_ms" in r_jobs.json()
+
+        r_stats = client.get("/api/stats")
+        assert r_stats.status_code == 200
+        assert "x-timing-ms" in r_stats.headers
+        assert "timing_ms" in r_stats.json()
+
+        p = _fixture_profile()
+        r_prof = client.put("/api/profile", json=p)
+        assert r_prof.status_code == 200
+        assert r_prof.json()["rescoring"] is True
+        assert "x-timing-ms" in r_prof.headers
+        # Wait briefly for background thread to complete
+        for _ in range(20):
+            st = client.get("/api/rescore/status").json()
+            if not st["running"]:
+                break
+            time.sleep(0.05)
+        assert client.get("/api/rescore/status").json()["running"] is False
 
 
 def test_api_end_to_end(tmp_path: Path, monkeypatch):

@@ -6,6 +6,12 @@ from typing import Any
 # Entry-level Indian & global fresher synonyms expanded per role track
 ENTRY_SYNONYMS: tuple[str, ...] = ("trainee", "GET", "associate", "apprentice", "junior")
 
+# Tracks where "GET" (Graduate Engineer Trainee) makes sense in Indian job boards
+_GET_COMPATIBLE_RE = re.compile(
+    r"\b(?:qa|test|backend|frontend|full[\s-]?stack|software|sde|devops|cloud|network|embedded|platform|automation)\b",
+    re.IGNORECASE,
+)
+
 _GENERIC_STOP = {
     "engineer", "engineering", "developer", "analyst", "specialist",
     "fresher", "freshers", "intern", "internship", "entry", "level",
@@ -26,20 +32,20 @@ def _track_anchor(track: dict[str, Any]) -> str:
     return str(kws[0]).strip() if kws else ""
 
 
+def _synonyms_for_anchor(anchor: str, track_name: str = "") -> list[str]:
+    """Drop awkward mixes like 'Data GET', 'Cybersecurity GET', or 'Support GET'."""
+    allow_get = bool(_GET_COMPATIBLE_RE.search(f"{anchor} {track_name}"))
+    return [syn for syn in ENTRY_SYNONYMS if (syn != "GET" or allow_get)]
+
+
 def expand_queries_by_track(
     base_query: str,
     profile: dict[str, Any],
-    max_queries: int = 12,
+    max_queries: int = 4,
 ) -> dict[str, Any]:
     """Expand a search query across the user's role tracks using trainee/GET/associate/apprentice/junior.
 
-    Returns:
-      {
-        "base_query": str,
-        "synonyms": list[str],
-        "by_track": {track_id: {"track_name": str, "anchor": str, "queries": list[str]}},
-        "queries": list[str],   # deduplicated list capped at max_queries
-      }
+    Always keeps base_query first, drops odd mixes like 'Data GET', and caps output at max_queries (default 4).
     """
     cleaned_base = " ".join((base_query or "").strip().split())
     tracks = profile.get("role_tracks") or []
@@ -70,7 +76,8 @@ def expand_queries_by_track(
             anchor = _track_anchor(t)
             if not anchor:
                 continue
-            t_queries = [f"{anchor} {syn}" for syn in ENTRY_SYNONYMS]
+            syns = _synonyms_for_anchor(anchor, tname)
+            t_queries = [f"{anchor} {syn}" for syn in syns]
             by_track[tid] = {
                 "track_name": tname,
                 "anchor": anchor,
@@ -82,7 +89,8 @@ def expand_queries_by_track(
                 if syn_idx < len(info["queries"]):
                     _add(info["queries"][syn_idx])
     elif stem:
-        t_queries = [f"{stem} {syn}" for syn in ENTRY_SYNONYMS]
+        syns = _synonyms_for_anchor(stem, stem)
+        t_queries = [f"{stem} {syn}" for syn in syns]
         by_track["default"] = {
             "track_name": stem.title(),
             "anchor": stem,
@@ -94,9 +102,10 @@ def expand_queries_by_track(
         for syn in ENTRY_SYNONYMS:
             _add(syn)
 
+    cap = max(1, min(int(max_queries), 4)) if max_queries <= 4 else max(1, int(max_queries))
     return {
         "base_query": cleaned_base,
         "synonyms": list(ENTRY_SYNONYMS),
         "by_track": by_track,
-        "queries": all_queries[:max(1, max_queries)],
+        "queries": all_queries[:cap],
     }

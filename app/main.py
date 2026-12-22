@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -148,19 +150,86 @@ def _enrich_and_save_jobs(raw_jobs: list[dict[str, Any]], profile: dict[str, Any
     return {"inserted": inserted, "updated": updated, "total": len(raw_jobs)}
 
 
-def _rescore_all_jobs(profile: dict[str, Any]) -> int:
+timing_log = logging.getLogger("get_hired.timing")
+logging.basicConfig(level=logging.INFO)
+
+_rescore_lock = threading.Lock()
+_rescore_state: dict[str, Any] = {
+    "running": False,
+    "done": 0,
+    "total": 0,
+    "percent": 100,
+    "elapsed_ms": 0.0,
+    "error": "",
+    "run_id": 0,
+}
+
+
+def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None) -> int:
+    t0 = time.perf_counter()
     prefs = profile.get("preferences") or {}
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
+        total = len(rows)
+        with _rescore_lock:
+            _rescore_state.update({
+                "running": True,
+                "done": 0,
+                "total": total,
+                "percent": 0 if total else 100,
+                "error": "",
+            })
         count = 0
         for row in rows:
+            if run_id is not None and _rescore_state.get("run_id") != run_id:
+                break
             job = row_to_job(row)
             elig = evaluate_eligibility(job, prefs)
             match = match_job_to_profile(job, profile)
             merged = {**job, **elig, **match}
             upsert_job(conn, merged)
             count += 1
+            if count % 10 == 0 or count == total:
+                with _rescore_lock:
+                    _rescore_state["done"] = count
+                    _rescore_state["percent"] = int(round((count / total) * 100)) if total else 100
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    with _rescore_lock:
+        if run_id is None or _rescore_state.get("run_id") == run_id:
+            _rescore_state.update({
+                "running": False,
+                "done": count,
+                "total": total,
+                "percent": 100,
+                "elapsed_ms": elapsed_ms,
+            })
+    timing_log.info("rescore_all_jobs count=%d elapsed_ms=%.2f", count, elapsed_ms)
     return count
+
+
+def _start_background_rescore(profile: dict[str, Any]) -> int:
+    with _rescore_lock:
+        _rescore_state["run_id"] = int(_rescore_state.get("run_id", 0)) + 1
+        run_id = _rescore_state["run_id"]
+        _rescore_state.update({"running": True, "done": 0, "total": 0, "percent": 0, "error": ""})
+
+    def _worker() -> None:
+        try:
+            _rescore_all_jobs(profile, run_id=run_id)
+        except Exception as exc:
+            with _rescore_lock:
+                _rescore_state.update({"running": False, "error": str(exc)})
+            timing_log.exception("background rescore failed")
+
+    t = threading.Thread(target=_worker, name=f"rescore-{run_id}", daemon=True)
+    t.start()
+    return run_id
+
+
+@app.get("/api/rescore/status")
+def api_rescore_status() -> dict[str, Any]:
+    with _rescore_lock:
+        return dict(_rescore_state)
 
 
 @app.get("/api/health")
@@ -170,7 +239,8 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/api/stats")
-def get_stats() -> dict[str, Any]:
+def get_stats(response: Response) -> dict[str, Any]:
+    t0 = time.perf_counter()
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         status_rows = conn.execute(
@@ -190,6 +260,10 @@ def get_stats() -> dict[str, Any]:
         v = compute_verdict(jd, fm.get("scam_flags"))
         verdict_counts[v["verdict"]] = verdict_counts.get(v["verdict"], 0) + 1
 
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    response.headers["X-Timing-Ms"] = str(elapsed_ms)
+    timing_log.info("GET /api/stats rows=%d elapsed_ms=%.2f", len(rows), elapsed_ms)
+
     return {
         "total_jobs": len(rows),
         "eligible_jobs": verdict_counts["apply"],
@@ -198,6 +272,7 @@ def get_stats() -> dict[str, Any]:
         "by_eligibility": {r["eligibility_tag"]: r["cnt"] for r in elig_rows},
         "by_track": {r["best_track_name"] or "General": r["cnt"] for r in track_rows},
         "eligibility_labels": ELIGIBILITY_LABELS,
+        "timing_ms": elapsed_ms,
     }
 
 
@@ -208,7 +283,8 @@ def api_get_profile() -> dict[str, Any]:
 
 
 @app.put("/api/profile")
-def api_save_profile(payload: ProfilePayload) -> dict[str, Any]:
+def api_save_profile(payload: ProfilePayload, response: Response) -> dict[str, Any]:
+    t0 = time.perf_counter()
     # Reject empty or partial saves so projects/skills/preferences can never be wiped accidentally.
     required_sections = {"identity", "preferences", "skills"}
     if not required_sections.issubset(payload.model_fields_set) or not payload.identity:
@@ -217,8 +293,18 @@ def api_save_profile(payload: ProfilePayload) -> dict[str, Any]:
             detail="Refusing empty or partial profile save. Include identity, preferences, and skills.",
         )
     saved = save_profile(payload.model_dump())
-    rescored = _rescore_all_jobs(saved)
-    return {"profile": saved, "flat_skills": flatten_skills(saved), "rescored_jobs": rescored}
+    run_id = _start_background_rescore(saved)
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    response.headers["X-Timing-Ms"] = str(elapsed_ms)
+    timing_log.info("PUT /api/profile save_ms=%.2f rescore_run_id=%d", elapsed_ms, run_id)
+    return {
+        "profile": saved,
+        "flat_skills": flatten_skills(saved),
+        "rescoring": True,
+        "rescore_run_id": run_id,
+        "rescored_jobs": 0,
+        "timing_ms": elapsed_ms,
+    }
 
 
 @app.post("/api/profile/import-pdf")
@@ -253,7 +339,7 @@ async def api_fetch_jobs(req: FetchRequest) -> dict[str, Any]:
         "by_track": {},
         "queries": [req.query.strip()] if req.query.strip() else [""],
     }
-    queries_to_run = expansion["queries"][:6] if req.expand_tracks else [req.query]
+    queries_to_run = expansion["queries"][:4] if req.expand_tracks else [req.query]
     if not queries_to_run:
         queries_to_run = [""]
 
@@ -384,6 +470,7 @@ def _compute_age_info(posted_at: str, created_at: str = "", now: datetime | None
 
 @app.get("/api/jobs")
 def api_list_jobs(
+    response: Response,
     eligible_only: bool = Query(default=False),
     eligibility_tag: str = Query(default=""),
     seniority_tag: str = Query(default=""),
@@ -394,6 +481,7 @@ def api_list_jobs(
     hide_older_than_days: int | None = Query(default=None, ge=1, le=365),
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, Any]:
+    t0 = time.perf_counter()
     clauses: list[str] = []
     params: list[Any] = []
 
@@ -458,7 +546,16 @@ def api_list_jobs(
     if sort == "newest":
         enriched_jobs.sort(key=lambda x: (x.get("age_days", 9999), -(x.get("id") or 0)))
 
-    return {"jobs": enriched_jobs, "verdict_counts": verdict_counts, "hidden_stale": hidden_stale}
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    response.headers["X-Timing-Ms"] = str(elapsed_ms)
+    timing_log.info("GET /api/jobs rows=%d returned=%d hidden_stale=%d elapsed_ms=%.2f", len(rows), len(enriched_jobs), hidden_stale, elapsed_ms)
+
+    return {
+        "jobs": enriched_jobs,
+        "verdict_counts": verdict_counts,
+        "hidden_stale": hidden_stale,
+        "timing_ms": elapsed_ms,
+    }
 
 
 @app.get("/api/jobs/{job_id}")

@@ -14,7 +14,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
 </head>
 <body>
   <div class="app-shell">
@@ -104,7 +104,17 @@
             <div class="where-bar" id="where-bar">
               <span class="muted small">Where:</span>
               <span id="where-chips" class="where-chips"></span>
-              <button type="button" id="btn-add-where" class="where-add">+ Add city or state</button>
+              <button type="button" id="btn-add-where" class="where-add">+ Filter locations</button>
+            </div>
+
+            <!-- Searchable Multi-Select Location Picker -->
+            <div id="location-picker" class="fetch-drawer hidden">
+              <div class="row gap-xs" style="align-items:center;">
+                <input id="loc-search" type="text" placeholder="Search city or state..." class="input flex-1" />
+                <button type="button" id="btn-loc-clear" class="btn btn-outline btn-xs">Clear all</button>
+                <button type="button" id="btn-loc-done" class="btn btn-primary btn-xs">Done</button>
+              </div>
+              <div id="loc-options" class="source-grid mt-xs" style="max-height:170px; overflow-y:auto;"></div>
             </div>
 
             <!-- Posting age & sort row -->
@@ -178,6 +188,16 @@
               <input id="profile-pdf-upload" type="file" accept=".pdf" style="display:none;" />
             </label>
             <button id="btn-save-profile" class="btn btn-primary">Save and re-score</button>
+          </div>
+        </div>
+
+        <div id="rescore-progress-wrap" class="card mt-sm hidden">
+          <div class="row-between small">
+            <strong id="rescore-progress-text">Re-scoring jobs in background...</strong>
+            <span id="rescore-progress-pct" class="muted">0%</span>
+          </div>
+          <div style="height:8px; background:var(--border, #e2e8f0); border-radius:999px; overflow:hidden; margin-top:6px;">
+            <div id="rescore-progress-bar" style="height:100%; width:0%; background:#4f46e5; transition:width 0.2s ease;"></div>
           </div>
         </div>
 
@@ -391,6 +411,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>
