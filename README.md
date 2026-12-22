@@ -21,7 +21,7 @@ Local-first, privacy-friendly job search, eligibility filtering, skill-gap analy
   - Pre-apply **Confirm Missing JD Skills** workflow (optional save back to Master Profile).
   - Two clean 1-page ReportLab PDF templates: **Executive Navy (Centered)** and **Classic Minimal (Left-Aligned ATS)**.
 - **Form-Based Profile Editor + PDF Resume Import:** Edit your profile in a clean form (or raw JSON) and upload an existing PDF resume to bootstrap contact details and skills via `pypdf`.
-- **Human-in-the-Loop Pre-Fill Assist (Optional Playwright):** Opens a visible Chromium window, pre-fills standard contact fields, attaches your tailored PDF resume, and **never auto-submits** — you review, solve any CAPTCHA, and click Submit yourself.
+- Browser extension for auto-fill is planned.
 
 ## Quick Start
 
@@ -38,10 +38,6 @@ Open `http://127.0.0.1:8000`.
 ```powershell
 # Enable Indeed & Glassdoor India job fetching
 pip install python-jobspy
-
-# Enable visible Chromium Pre-Fill Assist (manual submit)
-pip install playwright
-playwright install chromium
 
 # Enable local AI summaries & cover notes (free, offline)
 ollama pull qwen2.5:3b

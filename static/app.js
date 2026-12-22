@@ -192,6 +192,8 @@ function populateProfileForm(p) {
   document.getElementById("pf-country").value = pref.home_country || "India";
   document.getElementById("pf-langs").value = (pref.spoken_languages || ["English"]).join(", ");
   document.getElementById("pf-cities").value = (pref.preferred_cities || []).join(", ");
+  document.getElementById("pf-core-skills").value = (p.core_skills || []).join(", ");
+  document.getElementById("pf-never-skills").value = (p.never_on_resumes || []).join(", ");
   document.getElementById("pf-india-remote").checked = pref.include_india_remote !== false;
   document.getElementById("pf-world-remote").checked = pref.include_worldwide_remote !== false;
   document.getElementById("pf-visa").checked = pref.include_visa_sponsorship !== false;
@@ -232,6 +234,8 @@ function readProfileFromForm() {
     include_worldwide_remote: document.getElementById("pf-world-remote").checked,
     include_visa_sponsorship: document.getElementById("pf-visa").checked,
   };
+  base.core_skills = splitList("pf-core-skills");
+  base.never_on_resumes = splitList("pf-never-skills");
   const skills = { ...(base.skills || {}) };
   document.querySelectorAll(".pf-skill-input").forEach((el) => {
     skills[el.dataset.group] = el.value.split(",").map((s) => s.trim()).filter(Boolean);
@@ -350,6 +354,50 @@ function renderJobCard(job) {
   `;
 }
 
+function renderStructuredJD(rawText) {
+  let text = String(rawText || "").trim();
+  if (!text) return `<p class="jd-para muted">(No description stored)</p>`;
+
+  // Split inline **Heading:** markers and inline "* " bullets onto separate lines
+  const headingWords = [
+    "About the Role", "About the Job", "About Us", "Job Description",
+    "Position Details", "Responsibilities and Duties", "Responsibilities",
+    "Required Skills", "Requirements", "Qualifications and Skills",
+    "Qualifications", "Minimum Qualifications", "Eligibility",
+    "Who Can Apply", "What You'll Do", "What You Will Learn",
+    "What You'll Gain", "What We Offer", "Nice-to-have", "Nice to Have",
+    "Preferred Skills", "Benefits", "How to Apply", "Skills Required",
+    "Experience", "Location", "Stipend", "Salary", "Note",
+  ];
+  const headAlt = headingWords.map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  text = text.replace(new RegExp(`\\s*\\*\\*(${headAlt}):?\\*\\*:?\\s*`, "gi"), "\n\n## $1\n");
+  text = text.replace(new RegExp(`(^|\\n)(${headAlt}):\\s*`, "gi"), "\n\n## $2\n");
+  text = text.replace(/\s+\*\s+/g, "\n• ");
+  text = text.replace(/\s+•\s+/g, "\n• ");
+  text = text.replace(/\*\*/g, "");
+
+  const lines = text.split("\n").map((ln) => ln.trim());
+  const parts = [];
+  let inList = false;
+  const closeList = () => { if (inList) { parts.push("</ul>"); inList = false; } };
+
+  for (const ln of lines) {
+    if (!ln) { closeList(); continue; }
+    if (ln.startsWith("## ")) {
+      closeList();
+      parts.push(`<h4 class="jd-heading">${esc(ln.slice(3))}</h4>`);
+    } else if (/^[•\-]\s+/.test(ln)) {
+      if (!inList) { parts.push(`<ul class="jd-list">`); inList = true; }
+      parts.push(`<li>${esc(ln.replace(/^[•\-]\s+/, ""))}</li>`);
+    } else {
+      closeList();
+      parts.push(`<p class="jd-para">${esc(ln)}</p>`);
+    }
+  }
+  closeList();
+  return parts.join("");
+}
+
 function relevantProjectsForJob(job) {
   const projs = (state.profile && state.profile.projects) || [];
   const matchedLow = new Set((job.matched_skills || []).map((s) => s.toLowerCase()));
@@ -451,7 +499,7 @@ async function selectJob(jobId, openMobile = true) {
     <div class="card detail-card">
       <details class="jd-disclosure">
         <summary>Full job description</summary>
-        <div class="jd-body">${esc(job.description || "(No description stored)")}</div>
+        <div class="jd-body">${renderStructuredJD(job.description)}</div>
       </details>
     </div>
   `;
@@ -662,7 +710,66 @@ function renderSkillLines(skillLines) {
     </div>`).join("");
 }
 
-async function loadTailorDraft() {
+function collectStudioOverrides() {
+  const skillLines = Array.from(document.querySelectorAll(".studio-skill-label")).map((lblEl) => {
+    const idx = lblEl.dataset.idx;
+    const itemsEl = document.querySelector(`.studio-skill-items[data-idx="${idx}"]`);
+    return { label: lblEl.value.trim(), items: itemsEl ? itemsEl.value.trim() : "" };
+  });
+  return {
+    template: document.getElementById("studio-template").value,
+    headline: document.getElementById("studio-headline").value.trim(),
+    summary: document.getElementById("studio-summary").value.trim(),
+    skill_lines: skillLines,
+    selected_experience: Array.from(document.querySelectorAll(".studio-exp-check:checked")).map((el) => parseInt(el.value, 10)),
+    selected_projects: Array.from(document.querySelectorAll(".studio-proj-check:checked")).map((el) => parseInt(el.value, 10)),
+    selected_certifications: Array.from(document.querySelectorAll(".studio-cert-check:checked")).map((el) => parseInt(el.value, 10)),
+  };
+}
+
+function collectExtraSkills() {
+  const checkedSkills = Array.from(document.querySelectorAll(".tailor-skill-check:checked")).map((el) => el.value);
+  const customSkills = document.getElementById("tailor-custom-skills").value.split(",").map((s) => s.trim()).filter(Boolean);
+  return [...checkedSkills, ...customSkills];
+}
+
+let previewBlobUrl = null;
+async function refreshPdfPreview() {
+  if (!state.activeTailorJob) return;
+  const pageBadge = document.getElementById("studio-page-badge");
+  const warnEl = document.getElementById("studio-overflow-warn");
+  try {
+    const res = await fetch(`/api/jobs/${state.activeTailorJob.id}/preview-pdf`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        track_id: document.getElementById("tailor-track").value,
+        use_ollama: false,
+        extra_skills: collectExtraSkills(),
+        overrides: collectStudioOverrides(),
+      }),
+    });
+    if (!res.ok) return;
+    const pages = parseInt(res.headers.get("X-PDF-Pages") || "1", 10);
+    const blob = await res.blob();
+    if (previewBlobUrl) URL.revokeObjectURL(previewBlobUrl);
+    previewBlobUrl = URL.createObjectURL(blob);
+    document.getElementById("studio-pdf-frame").src = previewBlobUrl;
+
+    pageBadge.classList.remove("hidden");
+    if (pages > 1) {
+      pageBadge.textContent = `${pages} pages (overflow)`;
+      pageBadge.className = "pill-badge pill-bad";
+      warnEl.classList.remove("hidden");
+    } else {
+      pageBadge.textContent = "1 page ✓";
+      pageBadge.className = "pill-badge pill-good";
+      warnEl.classList.add("hidden");
+    }
+  } catch {}
+}
+
+async function loadTailorDraft(trackOverride = "") {
   if (!state.activeTailorJob) return;
   const badge = document.getElementById("studio-summary-badge");
   badge.textContent = "Drafting...";
@@ -670,20 +777,22 @@ async function loadTailorDraft() {
     const res = await api(`/api/jobs/${state.activeTailorJob.id}/tailor-draft`, {
       method: "POST",
       body: JSON.stringify({
-        track_id: document.getElementById("tailor-track").value,
+        track_id: trackOverride,
         use_ollama: document.getElementById("tailor-ollama").checked,
       }),
     });
     const d = res.draft;
+    if (d.track_id) document.getElementById("tailor-track").value = d.track_id;
     document.getElementById("studio-headline").value = d.headline || "";
     document.getElementById("studio-summary").value = d.summary || "";
     badge.textContent = d.summary_used_ollama
       ? "⚠ AI-generated (unverified — check every claim)"
-      : "Deterministic summary (verified facts only)";
+      : "Deterministic 3-sentence summary (verified facts only)";
     renderStudioChecklist("studio-exp-list", res.options.experience, d.selected_experience, "studio-exp-check");
     renderStudioChecklist("studio-proj-list", res.options.projects, d.selected_projects, "studio-proj-check");
     renderStudioChecklist("studio-cert-list", res.options.certifications, d.selected_certifications, "studio-cert-check");
     renderSkillLines(d.skill_lines || []);
+    await refreshPdfPreview();
   } catch (e) {
     badge.textContent = `Draft error: ${e.message}`;
   }
@@ -692,10 +801,8 @@ async function loadTailorDraft() {
 async function openTailorModal(jobId) {
   const data = await api(`/api/jobs/${jobId}`);
   state.activeTailorJob = data.job;
-  document.getElementById("tailor-title").textContent = `Tailor resume: ${data.job.title}`;
+  document.getElementById("tailor-title").textContent = data.job.title;
   document.getElementById("tailor-subtitle").textContent = `${data.job.company} · ${skillRatioLabel(data.job)}`;
-  const trackSel = document.getElementById("tailor-track");
-  if (data.job.best_track_id) trackSel.value = data.job.best_track_id;
 
   const reqs = data.requirements || {};
   const chip = (arr, cls) => (arr || []).map((s) => `<span class="skill-chip ${cls}">${esc(s)}</span>`).join("");
@@ -710,13 +817,73 @@ async function openTailorModal(jobId) {
     ? missing.map((s) => `<label class="check skill-chip skill-miss" style="cursor:pointer;"><input type="checkbox" class="tailor-skill-check" value="${esc(s)}" /> ${esc(s)}</label>`).join("")
     : `<span class="muted small">No missing catalog skills.</span>`;
   document.getElementById("tailor-custom-skills").value = "";
-  document.getElementById("prefill-status").textContent = "";
   document.getElementById("tailor-result").classList.add("hidden");
-  document.getElementById("tailor-modal").classList.remove("hidden");
-  await loadTailorDraft();
+
+  // Populate certification suggestions
+  const certSugg = [
+    "ISTQB Foundation Level",
+    "AWS Cloud Practitioner",
+    "Google Data Analytics",
+    "CompTIA Security+",
+    "Postman API Student Expert",
+  ];
+  document.getElementById("cert-suggestions").innerHTML = certSugg
+    .map((c) => `<button type="button" class="where-chip" onclick="document.getElementById('new-cert-name').value='${esc(c)}'">${esc(c)}</button>`)
+    .join("");
+
+  // Switch to full-page Resume Studio tab
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+  document.getElementById("tab-studio").classList.add("active");
+  window.scrollTo(0, 0);
+
+  await loadTailorDraft("");
 }
 
-function closeTailorModal() { document.getElementById("tailor-modal").classList.add("hidden"); }
+function closeTailorModal() {
+  document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
+  document.getElementById("tab-jobs").classList.add("active");
+}
+
+async function saveNewProjectToProfile() {
+  const name = document.getElementById("new-proj-name").value.trim();
+  const tech = document.getElementById("new-proj-tech").value.split(",").map((s) => s.trim()).filter(Boolean);
+  const bullet = document.getElementById("new-proj-bullet").value.trim();
+  if (!name) return;
+  if (!window.confirm(`Save project "${name}" to your Master Profile (data/profile.yaml)?`)) return;
+  const p = JSON.parse(JSON.stringify(state.profile || {}));
+  p.projects = p.projects || [];
+  p.projects.push({
+    name,
+    tech,
+    tracks: [document.getElementById("tailor-track").value || "qa"],
+    link: "",
+    bullets: bullet ? [bullet] : [],
+  });
+  const saved = await api("/api/profile", { method: "PUT", body: JSON.stringify(p) });
+  state.profile = saved.profile;
+  populateProfileForm(saved.profile);
+  document.getElementById("studio-add-proj-box").classList.add("hidden");
+  ["new-proj-name", "new-proj-tech", "new-proj-bullet"].forEach((id) => (document.getElementById(id).value = ""));
+  await loadTailorDraft(document.getElementById("tailor-track").value);
+}
+
+async function saveNewCertToProfile() {
+  const name = document.getElementById("new-cert-name").value.trim();
+  if (!name) return;
+  if (!window.confirm(`Save certification "${name}" to your Master Profile (data/profile.yaml)?`)) return;
+  const p = JSON.parse(JSON.stringify(state.profile || {}));
+  p.certifications = p.certifications || [];
+  p.certifications.push({
+    name,
+    tracks: [document.getElementById("tailor-track").value || "qa"],
+  });
+  const saved = await api("/api/profile", { method: "PUT", body: JSON.stringify(p) });
+  state.profile = saved.profile;
+  populateProfileForm(saved.profile);
+  document.getElementById("studio-add-cert-box").classList.add("hidden");
+  document.getElementById("new-cert-name").value = "";
+  await loadTailorDraft(document.getElementById("tailor-track").value);
+}
 
 async function generatePack() {
   if (!state.activeTailorJob) return;
@@ -724,29 +891,14 @@ async function generatePack() {
   btn.disabled = true;
   btn.textContent = "Exporting...";
   try {
-    const checkedSkills = Array.from(document.querySelectorAll(".tailor-skill-check:checked")).map((el) => el.value);
-    const customSkills = document.getElementById("tailor-custom-skills").value.split(",").map((s) => s.trim()).filter(Boolean);
-    const skillLines = Array.from(document.querySelectorAll(".studio-skill-label")).map((lblEl) => {
-      const idx = lblEl.dataset.idx;
-      const itemsEl = document.querySelector(`.studio-skill-items[data-idx="${idx}"]`);
-      return { label: lblEl.value.trim(), items: itemsEl ? itemsEl.value.trim() : "" };
-    });
     const res = await api(`/api/jobs/${state.activeTailorJob.id}/tailor`, {
       method: "POST",
       body: JSON.stringify({
         track_id: document.getElementById("tailor-track").value,
         use_ollama: document.getElementById("tailor-ollama").checked,
-        extra_skills: [...checkedSkills, ...customSkills],
+        extra_skills: collectExtraSkills(),
         persist_extra_skills: document.getElementById("tailor-persist-skills").checked,
-        overrides: {
-          template: document.getElementById("studio-template").value,
-          headline: document.getElementById("studio-headline").value.trim(),
-          summary: document.getElementById("studio-summary").value.trim(),
-          skill_lines: skillLines,
-          selected_experience: Array.from(document.querySelectorAll(".studio-exp-check:checked")).map((el) => parseInt(el.value, 10)),
-          selected_projects: Array.from(document.querySelectorAll(".studio-proj-check:checked")).map((el) => parseInt(el.value, 10)),
-          selected_certifications: Array.from(document.querySelectorAll(".studio-cert-check:checked")).map((el) => parseInt(el.value, 10)),
-        },
+        overrides: collectStudioOverrides(),
       }),
     });
     document.getElementById("tailor-pdf-link").href = res.download_url;
@@ -763,18 +915,6 @@ async function generatePack() {
   } finally {
     btn.disabled = false;
     btn.textContent = "Export PDF + note";
-  }
-}
-
-async function triggerPrefill() {
-  if (!state.activeTailorJob) return;
-  const status = document.getElementById("prefill-status");
-  status.textContent = "Launching visible Chromium pre-fill...";
-  try {
-    const res = await api(`/api/jobs/${state.activeTailorJob.id}/prefill`, { method: "POST" });
-    status.textContent = res.message || "Opened — review & submit manually.";
-  } catch (e) {
-    status.textContent = e.message;
   }
 }
 
@@ -825,9 +965,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("gaps-track").addEventListener("change", loadSkillGaps);
   document.getElementById("tracker-status-filter").addEventListener("change", loadTracker);
   document.getElementById("btn-generate-pack").addEventListener("click", generatePack);
-  document.getElementById("btn-prefill-apply").addEventListener("click", triggerPrefill);
-  document.getElementById("btn-refresh-draft").addEventListener("click", loadTailorDraft);
-  document.getElementById("tailor-track").addEventListener("change", loadTailorDraft);
+  document.getElementById("btn-studio-back").addEventListener("click", closeTailorModal);
+  document.getElementById("btn-refresh-preview").addEventListener("click", refreshPdfPreview);
+  document.getElementById("studio-template").addEventListener("change", refreshPdfPreview);
+  document.getElementById("btn-refresh-draft").addEventListener("click", () => loadTailorDraft(document.getElementById("tailor-track").value));
+  document.getElementById("tailor-track").addEventListener("change", () => loadTailorDraft(document.getElementById("tailor-track").value));
+  document.getElementById("btn-add-project").addEventListener("click", () => document.getElementById("studio-add-proj-box").classList.toggle("hidden"));
+  document.getElementById("btn-cancel-add-proj").addEventListener("click", () => document.getElementById("studio-add-proj-box").classList.add("hidden"));
+  document.getElementById("btn-save-add-proj").addEventListener("click", saveNewProjectToProfile);
+  document.getElementById("btn-add-cert").addEventListener("click", () => document.getElementById("studio-add-cert-box").classList.toggle("hidden"));
+  document.getElementById("btn-cancel-add-cert").addEventListener("click", () => document.getElementById("studio-add-cert-box").classList.add("hidden"));
+  document.getElementById("btn-save-add-cert").addEventListener("click", saveNewCertToProfile);
   document.getElementById("btn-copy-cover").addEventListener("click", () => {
     navigator.clipboard.writeText(document.getElementById("tailor-cover-note").value);
   });

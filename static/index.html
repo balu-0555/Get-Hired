@@ -14,7 +14,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=8" />
+  <link rel="stylesheet" href="/static/styles.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -204,6 +204,14 @@
           </div>
 
           <div class="card">
+            <h3 class="card-title">Resume rules</h3>
+            <div class="grid-3 mt-sm">
+              <label class="field"><span>Core skills (shown first on every resume)</span><input id="pf-core-skills" class="input" placeholder="e.g. Python, SQL, Git" /></label>
+              <label class="field"><span>Never on resumes (always excluded)</span><input id="pf-never-skills" class="input" placeholder="e.g. PHP, Computer Vision" /></label>
+            </div>
+          </div>
+
+          <div class="card">
             <h3 class="card-title">Skills</h3>
             <div id="pf-skills-grid" class="stack mt-sm"></div>
           </div>
@@ -216,6 +224,128 @@
 
         <textarea id="profile-json" class="code-editor hidden mt-sm" spellcheck="false"></textarea>
         <p id="profile-status" class="muted small mt-xs"></p>
+      </section>
+      <!-- FULL-PAGE RESUME STUDIO (Editor Left + Live PDF Preview Right) -->
+      <section id="tab-studio" class="tab-panel">
+        <div class="studio-topbar">
+          <div class="row gap-xs wrap">
+            <button type="button" id="btn-studio-back" class="btn btn-outline">← Back to jobs</button>
+            <div>
+              <h2 id="tailor-title" class="studio-title">Tailor resume</h2>
+              <p id="tailor-subtitle" class="muted small"></p>
+            </div>
+          </div>
+          <div class="row gap-xs wrap">
+            <span id="studio-page-badge" class="pill-badge pill-good hidden">1 page ✓</span>
+            <button type="button" id="btn-refresh-preview" class="btn btn-outline">Refresh preview</button>
+            <button type="button" id="btn-generate-pack" class="btn btn-primary">Export PDF + note</button>
+          </div>
+        </div>
+
+        <div class="studio-grid">
+          <div class="studio-editor">
+            <div class="card">
+              <div class="row wrap gap-xs">
+                <label class="field flex-1"><span>Chosen role track (changeable)</span><select id="tailor-track" class="input"></select></label>
+                <label class="field flex-1"><span>Template</span>
+                  <select id="studio-template" class="input">
+                    <option value="executive">Executive Navy</option>
+                    <option value="minimal">Classic Minimal</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row wrap gap-xs mt-xs">
+                <label class="check small" title="Opt-in: AI text must be verified manually"><input type="checkbox" id="tailor-ollama" /> AI draft (unverified)</label>
+                <button type="button" id="btn-refresh-draft" class="btn btn-outline btn-xs">Rebuild draft</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3 class="card-title">Headline & 3-sentence summary</h3>
+              <input id="studio-headline" class="input mt-xs w-full" placeholder="Target headline" />
+              <textarea id="studio-summary" class="input mt-xs w-full" rows="3"></textarea>
+              <span id="studio-summary-badge" class="muted small"></span>
+            </div>
+
+            <div id="studio-fit-breakdown" class="card"></div>
+
+            <div class="card">
+              <div class="row-between wrap gap-xs">
+                <h3 class="card-title">Skills (max 4 lines, Core + JD only)</h3>
+              </div>
+              <div id="studio-skill-lines" class="stack mt-xs"></div>
+            </div>
+
+            <div class="card">
+              <h3 class="card-title">Experience</h3>
+              <div id="studio-exp-list" class="chips-wrap mt-xs"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between wrap gap-xs">
+                <h3 class="card-title">Projects</h3>
+                <button type="button" id="btn-add-project" class="btn btn-outline btn-xs">+ Add project</button>
+              </div>
+              <div id="studio-proj-list" class="chips-wrap mt-xs"></div>
+              <div id="studio-add-proj-box" class="subcard mt-xs hidden">
+                <div class="stack gap-xs">
+                  <input id="new-proj-name" class="input" placeholder="Project name (e.g. Ticket Triage CLI)" />
+                  <input id="new-proj-tech" class="input" placeholder="Tech (comma-separated, e.g. Python, SQLite)" />
+                  <input id="new-proj-bullet" class="input" placeholder="One-line action + result bullet" />
+                  <div class="row-end gap-xs">
+                    <button type="button" id="btn-cancel-add-proj" class="btn btn-outline btn-xs">Cancel</button>
+                    <button type="button" id="btn-save-add-proj" class="btn btn-primary btn-xs">Save to profile</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="row-between wrap gap-xs">
+                <h3 class="card-title">Certifications</h3>
+                <button type="button" id="btn-add-cert" class="btn btn-outline btn-xs">+ Add certification</button>
+              </div>
+              <div id="studio-cert-list" class="chips-wrap mt-xs"></div>
+              <div id="studio-add-cert-box" class="subcard mt-xs hidden">
+                <div class="stack gap-xs">
+                  <input id="new-cert-name" class="input" placeholder="Certification name (suggestion below)" />
+                  <div id="cert-suggestions" class="chips-wrap"></div>
+                  <div class="row-end gap-xs">
+                    <button type="button" id="btn-cancel-add-cert" class="btn btn-outline btn-xs">Cancel</button>
+                    <button type="button" id="btn-save-add-cert" class="btn btn-primary btn-xs">Save to profile</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="row-between wrap gap-xs">
+                <h3 class="card-title">Do you know these missing skills?</h3>
+                <label class="check small"><input type="checkbox" id="tailor-persist-skills" /> Save to profile</label>
+              </div>
+              <div id="tailor-missing-skills" class="chips-wrap mt-xs"></div>
+              <input id="tailor-custom-skills" class="input mt-xs w-full" placeholder="Add other skills (comma-separated)" />
+            </div>
+
+            <div id="tailor-result" class="card hidden">
+              <div class="row-between wrap gap-xs">
+                <span id="tailor-engine-badge" class="pill-badge pill-good"></span>
+                <a id="tailor-pdf-link" class="btn btn-primary" href="#" target="_blank">Download PDF</a>
+              </div>
+              <textarea id="tailor-cover-note" class="input mt-xs w-full" rows="6"></textarea>
+              <div class="row-end mt-xs">
+                <button type="button" id="btn-copy-cover" class="btn btn-outline btn-xs">Copy note</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-preview">
+            <div id="studio-overflow-warn" class="pill-badge pill-bad hidden" style="margin:0 0 8px; display:block;">
+              ⚠ Overflow warning: resume exceeds 1 page — uncheck a project or certification.
+            </div>
+            <iframe id="studio-pdf-frame" title="Live PDF preview" class="pdf-frame"></iframe>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -246,79 +376,6 @@
     </div>
   </div>
 
-  <!-- Tailor Resume Studio Modal -->
-  <div id="tailor-modal" class="modal hidden">
-    <div class="modal-card modal-lg">
-      <div class="row-between">
-        <div>
-          <h3 id="tailor-title">Tailor resume</h3>
-          <p id="tailor-subtitle" class="muted small"></p>
-        </div>
-        <button class="btn-icon" onclick="closeTailorModal()">✕</button>
-      </div>
-
-      <div class="row wrap gap-xs mt-sm">
-        <select id="tailor-track" class="input"></select>
-        <select id="studio-template" class="input">
-          <option value="executive">Executive Navy</option>
-          <option value="minimal">Classic Minimal</option>
-        </select>
-        <label class="check small" title="Opt-in: AI text must be verified manually"><input type="checkbox" id="tailor-ollama" /> AI draft (unverified)</label>
-        <button id="btn-refresh-draft" class="btn btn-outline">Draft summary</button>
-      </div>
-
-      <div id="studio-fit-breakdown" class="subcard mt-sm"></div>
-
-      <div class="subcard mt-xs">
-        <strong class="small">Headline & Summary</strong>
-        <input id="studio-headline" class="input mt-xs w-full" placeholder="Target headline" />
-        <textarea id="studio-summary" class="input mt-xs w-full" rows="3"></textarea>
-        <span id="studio-summary-badge" class="muted small"></span>
-      </div>
-
-      <div class="subcard mt-xs">
-        <strong class="small">Experience, Projects & Certifications</strong>
-        <div class="mt-xs"><span class="muted small">Experience:</span><div id="studio-exp-list" class="chips-wrap mt-xs"></div></div>
-        <div class="mt-xs"><span class="muted small">Projects:</span><div id="studio-proj-list" class="chips-wrap mt-xs"></div></div>
-        <div class="mt-xs"><span class="muted small">Certifications:</span><div id="studio-cert-list" class="chips-wrap mt-xs"></div></div>
-      </div>
-
-      <div class="subcard mt-xs">
-        <strong class="small">Skills</strong>
-        <div id="studio-skill-lines" class="stack mt-xs"></div>
-      </div>
-
-      <div class="subcard mt-xs">
-        <div class="row-between wrap gap-xs">
-          <strong class="small">Do you know these missing skills?</strong>
-          <label class="check small"><input type="checkbox" id="tailor-persist-skills" /> Save to profile</label>
-        </div>
-        <div id="tailor-missing-skills" class="chips-wrap mt-xs"></div>
-        <input id="tailor-custom-skills" class="input mt-xs w-full" placeholder="Add other skills (comma-separated)" />
-      </div>
-
-      <div class="row-end gap-xs mt-sm">
-        <button class="btn btn-outline" onclick="closeTailorModal()">Close</button>
-        <button id="btn-generate-pack" class="btn btn-primary">Export PDF + note</button>
-      </div>
-
-      <div id="tailor-result" class="subcard mt-sm hidden">
-        <div class="row-between wrap gap-xs">
-          <span id="tailor-engine-badge" class="pill-badge pill-good"></span>
-          <div class="row wrap gap-xs">
-            <button id="btn-prefill-apply" class="btn btn-outline">Pre-fill (manual submit)</button>
-            <a id="tailor-pdf-link" class="btn btn-primary" href="#" target="_blank">Download PDF</a>
-          </div>
-        </div>
-        <p id="prefill-status" class="muted small mt-xs"></p>
-        <textarea id="tailor-cover-note" class="input mt-xs w-full" rows="7"></textarea>
-        <div class="row-end mt-xs">
-          <button id="btn-copy-cover" class="btn btn-outline">Copy note</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

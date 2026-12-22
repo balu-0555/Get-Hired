@@ -105,36 +105,35 @@ async def generate_tailored_summary(
     selected_experience: list[dict[str, Any]] | None = None,
     selected_projects: list[dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
-    """Generate a concise 2-sentence job-specific resume summary strictly from verified facts.
-    Deterministic by default; mentions ONLY experience & projects appearing in that PDF.
+    """Build a 3-sentence resume summary strictly from verified facts:
+    1) Education, 2) Strongest evidence from items in THAT PDF (NO skill lists), 3) Target role (NO target company).
     """
-    confirmed_extra = [str(s).strip() for s in (extra_skills or []) if str(s).strip()]
-    matched = list(dict.fromkeys([*(job.get("matched_skills") or []), *confirmed_extra]))
     edu = (profile.get("education") or [{}])[0]
-    degree = edu.get("degree", "B.Tech graduate")
-    role_name = headline or job.get("title", "Software Engineer")
-    skills_str = ", ".join(matched[:6]) if matched else ", ".join(flatten_skills(profile)[:6])
+    degree = str(edu.get("degree") or "Computer Science graduate").strip()
+    inst = str(edu.get("institution") or "").strip()
+    year = str(edu.get("year") or "").strip()
+    score = str(edu.get("score") or "").strip()
+    edu_parts = [degree]
+    if inst:
+        edu_parts.append(f"from {inst}")
+    if year:
+        edu_parts.append(f"({year})")
+    s1 = " ".join(edu_parts) + (f", graduating with {score}." if score else ".")
 
     shown_exp = selected_experience if selected_experience is not None else (profile.get("experience") or [])
     shown_proj = selected_projects if selected_projects is not None else (profile.get("projects") or [])
-
-    if shown_exp and shown_proj:
-        exp_names = ", ".join(f"{e.get('role', 'Intern')} at {e.get('company', '')}".strip() for e in shown_exp[:2])
-        proj_names = ", ".join(str(p.get("name", "")).split("–")[0].strip() for p in shown_proj[:2])
-        bg_clause = f"Includes experience ({exp_names}) and projects ({proj_names})."
-    elif shown_exp:
-        exp_names = ", ".join(f"{e.get('role', 'Intern')} at {e.get('company', '')}".strip() for e in shown_exp[:2])
-        bg_clause = f"Includes experience ({exp_names})."
+    if shown_exp:
+        top_e = shown_exp[0]
+        s2 = f"Completed hands-on work as {top_e.get('role', 'Intern')} at {top_e.get('company', '')}."
     elif shown_proj:
-        proj_names = ", ".join(str(p.get("name", "")).split("–")[0].strip() for p in shown_proj[:2])
-        bg_clause = f"Demonstrated through hands-on projects ({proj_names})."
+        top_p = str(shown_proj[0].get("name", "")).split("–")[0].strip()
+        s2 = f"Built practical software demonstrated in {top_p}."
     else:
-        bg_clause = "Brings strong academic foundations and readiness to contribute and learn quickly."
+        s2 = "Prepared with strong academic coursework and structured engineering practice."
 
-    fallback = (
-        f"{degree} targeting the {role_name} role with hands-on skills in {skills_str}. "
-        f"{bg_clause}"
-    )
+    role_name = (headline or job.get("title") or "Software Engineer").strip()
+    s3 = f"Targeting the {role_name} role to deliver reliable, measurable results."
+    fallback = f"{s1} {s2} {s3}"
 
     if not use_ollama:
         return fallback, False
@@ -144,6 +143,7 @@ async def generate_tailored_summary(
     if not status["available"] or not chosen_model:
         return fallback, False
 
+    skills_str = ", ".join(flatten_skills(profile)[:6])
     prompt = (
         "Write a crisp 2-sentence resume summary (max 45 words) tailored to the target job.\n"
         "STRICT RULES:\n"

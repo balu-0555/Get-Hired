@@ -12,9 +12,8 @@ from reportlab.lib.units import inch
 from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.config import EXPORTS_DIR, ensure_dirs
-from app.profile import flatten_skills
 
-ACCENT = colors.HexColor("#1e3a8a")   # Deep executive navy
+ACCENT = colors.HexColor("#1e3a8a")
 DARK = colors.HexColor("#0f172a")
 BODY = colors.HexColor("#1e293b")
 MUTED = colors.HexColor("#475569")
@@ -33,7 +32,25 @@ CATEGORY_LABELS: dict[str, str] = {
     "fundamentals": "Fundamentals",
     "office_and_productivity": "Tools & Productivity",
     "ai_dev_tools": "AI Dev Tools",
-    "confirmed_extra": "Additional Skills",
+}
+
+THEME_KEYWORDS: dict[str, list[str]] = {
+    "testing": ["test", "qa", "playwright", "selenium", "pytest", "automation", "regression", "e2e", "bug", "defect", "quality", "ci/cd"],
+    "security": ["security", "soc", "vapt", "siem", "vulnerability", "nmap", "wireshark", "burp", "owasp", "threat", "honeypot", "firewall", "ssrf", "tls", "dns", "incident"],
+    "data": ["data", "sql", "pipeline", "etl", "elt", "kafka", "spark", "pyspark", "airflow", "bigquery", "pandas", "analytics", "ml", "ai", "model", "warehouse"],
+    "backend": ["backend", "api", "fastapi", "node", "express", "rest", "postgresql", "database", "server", "python", "java", "spring", "docker", "microservices"],
+    "support": ["support", "troubleshoot", "ticket", "client", "erp", "issue", "incident", "documentation", "onboarding", "windows", "linux", "tcp/ip", "office"],
+}
+
+JD_KEYWORD_STOPWORDS = {
+    "with", "real", "for", "and", "the", "from", "that", "this", "using", "into",
+    "your", "will", "have", "been", "more", "such", "also", "than", "very", "like",
+    "work", "time", "well", "good", "team", "role", "over", "most", "some", "each",
+    "both", "only", "just", "need", "able", "make", "used", "base", "based", "layer",
+    "self", "end", "high", "low", "new", "all", "are", "was", "were", "can", "our",
+    "you", "its", "not", "but", "per", "via", "about", "after", "before", "under",
+    "while", "where", "when", "which", "who", "what", "build", "built", "develop",
+    "center", "command", "market", "serving", "suite", "walkthrough", "domain",
 }
 
 
@@ -48,6 +65,50 @@ def _short_url(url: str) -> str:
     return u.rstrip("/")
 
 
+def _never_set(profile: dict[str, Any]) -> set[str]:
+    return {str(s).strip().lower() for s in (profile.get("never_on_resumes") or []) if str(s).strip()}
+
+
+def _core_list(profile: dict[str, Any]) -> list[str]:
+    never = _never_set(profile)
+    out: list[str] = []
+    seen: set[str] = set()
+    for s in profile.get("core_skills") or []:
+        t = str(s).strip()
+        tl = t.lower()
+        if t and tl not in never and tl not in seen:
+            out.append(t)
+            seen.add(tl)
+    return out
+
+
+def choose_track_for_job(job: dict[str, Any], profile: dict[str, Any]) -> str:
+    """Dynamically choose the best role track from job title AND full JD (no fixed default)."""
+    tracks = profile.get("role_tracks") or []
+    if not tracks:
+        return ""
+    title_low = str(job.get("title") or "").lower()
+    desc_low = str(job.get("description") or "").lower()
+    jd_skills_low = {
+        str(s).lower() for s in [*(job.get("matched_skills") or []), *(job.get("missing_skills") or [])]
+    }
+    best_id = str(tracks[0].get("id") or "")
+    best_score = -1.0
+
+    for tr in tracks:
+        t_id = str(tr.get("id") or "")
+        kws = [str(k).lower() for k in (tr.get("title_keywords") or [])]
+        core = [str(c).lower() for c in (tr.get("core_skills") or [])]
+        title_hits = sum(1 for k in kws if k and k in title_low)
+        desc_hits = sum(1 for k in kws if k and k in desc_low)
+        skill_hits = sum(1 for c in core if c in jd_skills_low)
+        score = title_hits * 4.0 + desc_hits * 0.8 + skill_hits * 1.5
+        if score > best_score:
+            best_score = score
+            best_id = t_id
+    return best_id
+
+
 def _pick_track(profile: dict[str, Any], track_id: str) -> dict[str, Any]:
     for track in profile.get("role_tracks") or []:
         if track.get("id") == track_id:
@@ -57,12 +118,57 @@ def _pick_track(profile: dict[str, Any], track_id: str) -> dict[str, Any]:
 
 
 def clean_job_headline(title: str) -> str:
-    """Turn a raw JD title like 'support engineer (freshers)' into a clean resume headline."""
     t = re.sub(r"\s*\([^)]*\)", "", str(title or "")).strip()
-    t = re.sub(r"\s*[-–|]\s*(?:freshers?|intern(?:ship)?|remote|hybrid|pune|hyderabad|bengaluru|india).*$", "", t, flags=re.IGNORECASE).strip()
+    t = re.sub(
+        r"\s*[-–|]\s*(?:freshers?|intern(?:ship)?|remote|hybrid|pune|hyderabad|bengaluru|india).*$",
+        "",
+        t,
+        flags=re.IGNORECASE,
+    ).strip()
     if t and t == t.lower():
         t = t.title()
     return t or "Software Engineer"
+
+
+def detect_jd_themes(job: dict[str, Any]) -> dict[str, int]:
+    hay = f"{job.get('title', '')} {job.get('description', '')}".lower()
+    scores: dict[str, int] = {}
+    for theme, kws in THEME_KEYWORDS.items():
+        scores[theme] = sum(1 for kw in kws if kw in hay)
+    return scores
+
+
+def select_best_bullets(project: dict[str, Any], job: dict[str, Any], limit: int = 2) -> list[str]:
+    """Pick the best `limit` approved one-line bullets per project by JD theme overlap.
+    Supports both plain strings and {'text': '...', 'themes': ['testing', ...]}.
+    Never modifies facts or invents numbers.
+    """
+    raw_bullets = project.get("bullets") or []
+    if not raw_bullets:
+        return []
+    jd_themes = detect_jd_themes(job)
+    jd_words = {
+        w for w in re.findall(r"[a-z0-9+#]{3,}", f"{job.get('title', '')} {job.get('description', '')}".lower())
+        if w not in JD_KEYWORD_STOPWORDS
+    }
+
+    scored: list[tuple[tuple[int, int, int], str]] = []
+    for idx, b in enumerate(raw_bullets):
+        if isinstance(b, dict):
+            text = str(b.get("text") or "").strip()
+            themes = [str(t).lower() for t in (b.get("themes") or [])]
+        else:
+            text = str(b).strip()
+            themes = []
+        if not text:
+            continue
+        theme_score = sum(jd_themes.get(t, 0) for t in themes)
+        b_words = {w for w in re.findall(r"[a-z0-9+#]{3,}", text.lower()) if w not in JD_KEYWORD_STOPWORDS}
+        lex_score = len(b_words & jd_words)
+        scored.append(((theme_score, lex_score, -idx), text))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [text for _, text in scored[:limit]]
 
 
 def build_default_skill_lines(
@@ -73,41 +179,36 @@ def build_default_skill_lines(
     max_per_group: int = 8,
     max_groups: int = 4,
 ) -> list[dict[str, str]]:
-    """Build standard ATS-friendly skill categories — NEVER 'Direct JD Match'."""
+    """Grouped by category, ONLY skills from the JD or Core skills, max 4 lines.
+    Strictly excludes `never_on_resumes`. No 'Additional Skills' dumping ground.
+    """
     skills_block = profile.get("skills") or {}
-    matched_low = {s.lower() for s in matched_skills} | {
-        str(s).strip().lower() for s in (extra_skills or []) if str(s).strip()
-    }
-    core_low = {str(s).lower() for s in track.get("core_skills", [])}
-    track_id = str(track.get("id", ""))
-
-    # Prioritize groups matching the target track
-    track_group_priority: dict[str, list[str]] = {
-        "qa": ["qa_and_testing", "languages", "databases_and_cloud", "frameworks_and_apis"],
-        "cyber": ["cybersecurity_and_networking", "languages", "databases_and_cloud", "frameworks_and_apis"],
-        "data_ai": ["ai_and_data_engineering", "languages", "frameworks_and_apis", "databases_and_cloud"],
-        "fullstack": ["languages", "frameworks_and_apis", "databases_and_cloud", "qa_and_testing"],
-    }
-    order = track_group_priority.get(track_id, list(skills_block.keys()))
-    remaining_keys = [k for k in skills_block.keys() if k not in order]
-    base_ordered = [k for k in order if k in skills_block] + remaining_keys
-
-    # Always bubble up any skill group that actually contains matched JD skills
-    # (so e.g. 'Microsoft Office' and 'TCP/IP' appear first on a Desktop Support resume!)
-    def _group_match_count(k: str) -> int:
-        items = skills_block.get(k)
-        if not isinstance(items, list):
-            return 0
-        return sum(1 for s in items if str(s).lower() in matched_low)
-
-    ordered_keys = sorted(
-        base_ordered,
-        key=lambda k: (_group_match_count(k) > 0, _group_match_count(k)),
-        reverse=True,
-    )
+    never = _never_set(profile)
+    core_skills = _core_list(profile)
+    core_low = {s.lower() for s in core_skills}
+    allowed_low = (
+        {str(s).strip().lower() for s in matched_skills if str(s).strip()}
+        | {str(s).strip().lower() for s in (extra_skills or []) if str(s).strip()}
+        | core_low
+    ) - never
 
     lines: list[dict[str, str]] = []
     used: set[str] = set()
+
+    # Core skills shown FIRST on every resume
+    if core_skills:
+        lines.append({"label": "Core Skills", "items": ", ".join(core_skills[:max_per_group])})
+        used.update(s.lower() for s in core_skills[:max_per_group])
+
+    # Remaining lines: ONLY category skills present in allowed_low (JD matched / extra / core), NEVER 'confirmed_extra' / 'Additional Skills'
+    ordered_keys = [k for k in skills_block.keys() if k != "confirmed_extra"]
+    def _cat_hits(k: str) -> int:
+        raw = skills_block.get(k)
+        if not isinstance(raw, list):
+            return 0
+        return sum(1 for s in raw if str(s).strip().lower() in allowed_low and str(s).strip().lower() not in used)
+
+    ordered_keys.sort(key=_cat_hits, reverse=True)
 
     for key in ordered_keys:
         if len(lines) >= max_groups:
@@ -115,49 +216,42 @@ def build_default_skill_lines(
         raw_items = skills_block.get(key)
         if not isinstance(raw_items, list) or not raw_items:
             continue
-        # Matched skills first, then track core, then remaining in group
-        tier1 = [str(s) for s in raw_items if str(s).lower() in matched_low]
-        tier2 = [str(s) for s in raw_items if str(s).lower() not in matched_low and str(s).lower() in core_low]
-        tier3 = [str(s) for s in raw_items if str(s).lower() not in matched_low and str(s).lower() not in core_low]
         picked: list[str] = []
-        for item in tier1 + tier2 + tier3:
+        for s in raw_items:
+            t = str(s).strip()
+            tl = t.lower()
+            if tl in never or tl in used or tl not in allowed_low:
+                continue
+            picked.append(t)
+            used.add(tl)
             if len(picked) >= max_per_group:
                 break
-            if item.lower() not in used:
-                picked.append(item)
-                used.add(item.lower())
         if picked:
             label = CATEGORY_LABELS.get(key, key.replace("_", " ").title())
             lines.append({"label": label, "items": ", ".join(picked)})
 
-    # Ensure any user-confirmed extra skills appear cleanly under Additional/Relevant Skills
-    extras_to_add = [
+    # If user explicitly confirmed extra JD skills not in any category above, append them cleanly to the last category line
+    leftover_extras = [
         str(s).strip()
         for s in (extra_skills or [])
-        if str(s).strip() and str(s).strip().lower() not in used
+        if str(s).strip()
+        and str(s).strip().lower() not in never
+        and str(s).strip().lower() not in used
     ]
-    if extras_to_add:
-        if lines:
-            lines[-1]["items"] = lines[-1]["items"] + ", " + ", ".join(extras_to_add)
-        else:
-            lines.append({"label": "Skills", "items": ", ".join(extras_to_add)})
+    if leftover_extras and lines:
+        lines[-1]["items"] = lines[-1]["items"] + ", " + ", ".join(leftover_extras)
+    elif leftover_extras:
+        lines.append({"label": "Relevant Skills", "items": ", ".join(leftover_extras)})
 
-    return lines
-
-
-JD_KEYWORD_STOPWORDS = {
-    "with", "real", "for", "and", "the", "from", "that", "this", "using", "into",
-    "your", "will", "have", "been", "more", "such", "also", "than", "very", "like",
-    "work", "time", "well", "good", "team", "role", "over", "most", "some", "each",
-    "both", "only", "just", "need", "able", "make", "used", "base", "based", "layer",
-    "self", "end", "high", "low", "new", "all", "are", "was", "were", "can", "our",
-    "you", "its", "not", "but", "per", "via", "about", "after", "before", "under",
-    "while", "where", "when", "which", "who", "what", "build", "built", "develop",
-    "center", "command", "market", "serving", "suite", "walkthrough", "domain",
-}
+    return lines[:max_groups]
 
 
-def _score_and_explain_item(item: dict[str, Any], track_id: str, matched_low: set[str], jd_text: str) -> tuple[tuple[int, int, int], str]:
+def _score_and_explain_item(
+    item: dict[str, Any],
+    track_id: str,
+    matched_low: set[str],
+    jd_text: str,
+) -> tuple[tuple[int, int, int], str]:
     jd_words = {
         w for w in re.findall(r"[a-z0-9+#]{3,}", (jd_text or "").lower())
         if w not in JD_KEYWORD_STOPWORDS
@@ -186,7 +280,12 @@ def _score_and_explain_item(item: dict[str, Any], track_id: str, matched_low: se
     return (in_track, specific_overlap * 2 + len(jd_title_hits), len(matched_tech)), reason
 
 
-def _rank_items_with_reasons(items: list[dict[str, Any]], track_id: str, matched_low: set[str], jd_text: str) -> list[tuple[int, str]]:
+def _rank_items_with_reasons(
+    items: list[dict[str, Any]],
+    track_id: str,
+    matched_low: set[str],
+    jd_text: str,
+) -> list[tuple[int, str]]:
     scored = []
     for idx, item in enumerate(items):
         score, reason = _score_and_explain_item(item, track_id, matched_low, jd_text)
@@ -213,17 +312,16 @@ def build_tailoring_draft(
     track_id: str = "",
     extra_skills: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build an editable tailoring plan for the Interactive Resume Studio with selection reasons."""
-    effective_track_id = track_id or job.get("best_track_id", "")
+    """Build an editable tailoring plan for the full-page Resume Studio."""
+    effective_track_id = track_id or choose_track_for_job(job, profile)
     track = _pick_track(profile, effective_track_id)
     matched = job.get("matched_skills") or []
-    matched_low = {s.lower() for s in matched} | {
+    never = _never_set(profile)
+    matched_low = ({s.lower() for s in matched} | {
         str(s).strip().lower() for s in (extra_skills or []) if str(s).strip()
-    }
+    }) - never
     jd_text = f"{job.get('title', '')} {job.get('description', '')}"
-
     headline = clean_job_headline(job.get("title", ""))
-    summary = str(track.get("summary_angle") or (profile.get("identity") or {}).get("summary") or "").strip()
 
     exp_list = profile.get("experience") or []
     ranked_exp = _rank_items_with_reasons(exp_list, effective_track_id, matched_low, jd_text)
@@ -245,8 +343,9 @@ def build_tailoring_draft(
 
     return {
         "track_id": effective_track_id,
+        "track_name": str(track.get("name") or effective_track_id),
         "headline": headline,
-        "summary": summary,
+        "summary": "",
         "skill_lines": skill_lines,
         "selected_experience": selected_exp_indices,
         "selected_projects": selected_proj_indices,
@@ -289,15 +388,33 @@ def generate_tailored_pdf(
     extra_skills: list[str] | None = None,
     overrides: dict[str, Any] | None = None,
 ) -> Path:
-    """Generate a crisp, recruiter-grade 1-page ATS PDF with right-aligned dates & clean headers."""
+    """Generate a crisp, role-specific 1-page ATS PDF strictly from verified + user-confirmed facts."""
     ensure_dirs()
     identity = profile.get("identity") or {}
     draft = build_tailoring_draft(job, profile, track_id=track_id, extra_skills=extra_skills)
     ov = overrides or {}
+    never = _never_set(profile)
 
     headline = str(ov.get("headline") or draft["headline"]).strip()
-    summary_text = str(ov.get("summary") or draft["summary"]).strip()
-    skill_lines = ov.get("skill_lines") if isinstance(ov.get("skill_lines"), list) else draft["skill_lines"]
+    summary_text = str(ov.get("summary") or "").strip()
+
+    raw_skill_lines = ov.get("skill_lines") if isinstance(ov.get("skill_lines"), list) else draft["skill_lines"]
+    # Always enforce never_on_resumes filter & max 4 lines on final PDF!
+    skill_lines: list[dict[str, str]] = []
+    for sl in raw_skill_lines:
+        if not isinstance(sl, dict):
+            continue
+        lbl = str(sl.get("label") or "Skills").strip()
+        if lbl.lower() == "additional skills":
+            continue
+        filtered_items = [
+            it.strip() for it in str(sl.get("items") or "").split(",")
+            if it.strip() and it.strip().lower() not in never
+        ]
+        if filtered_items:
+            skill_lines.append({"label": lbl, "items": ", ".join(filtered_items)})
+        if len(skill_lines) >= 4:
+            break
 
     exp_list = profile.get("experience") or []
     sel_exp = ov.get("selected_experience") if isinstance(ov.get("selected_experience"), list) else draft["selected_experience"]
@@ -335,10 +452,10 @@ def generate_tailored_pdf(
     template_name = str(ov.get("template") or "executive").lower()
     if template_name == "minimal":
         accent_color = colors.HexColor("#111827")
-        header_align = 0  # left-aligned classic ATS
+        header_align = 0
     else:
         accent_color = ACCENT
-        header_align = 1  # centered executive navy
+        header_align = 1
 
     styles = getSampleStyleSheet()
     name_style = ParagraphStyle(
@@ -379,26 +496,16 @@ def generate_tailored_pdf(
     )
 
     story: list[Any] = []
-
-    # Centered Executive Header with short non-wrapping links
     story.append(Paragraph(escape(str(identity.get("full_name", "Your Name"))), name_style))
     if headline:
         story.append(Paragraph(escape(headline), headline_style))
 
-    contact_parts = [
-        identity.get("location", ""),
-        identity.get("phone", ""),
-        identity.get("email", ""),
-    ]
-    link_parts = [
-        _short_url(identity.get("linkedin", "")),
-        _short_url(identity.get("github", "")),
-    ]
+    contact_parts = [identity.get("location", ""), identity.get("phone", ""), identity.get("email", "")]
+    link_parts = [_short_url(identity.get("linkedin", "")), _short_url(identity.get("github", ""))]
     contact_line = "  |  ".join(escape(str(p).strip()) for p in contact_parts if str(p).strip())
     link_line = "  |  ".join(escape(str(p).strip()) for p in link_parts if str(p).strip())
     if contact_line:
-        meta_tight = ParagraphStyle("MetaTight", parent=meta_style, spaceAfter=1)
-        story.append(Paragraph(contact_line, meta_tight))
+        story.append(Paragraph(contact_line, ParagraphStyle("MetaTight", parent=meta_style, spaceAfter=1)))
     if link_line:
         story.append(Paragraph(link_line, meta_style))
 
@@ -406,34 +513,26 @@ def generate_tailored_pdf(
         story.append(Paragraph(escape(title.upper()), section_style))
         story.append(HRFlowable(width="100%", thickness=0.9, color=accent_color, spaceAfter=3.5))
 
-    # Summary
     if summary_text:
         add_section("Summary")
         story.append(Paragraph(escape(summary_text), body_style))
 
-    # Categorized Technical Skills (clean ATS labels!)
-    valid_skill_lines = [
-        sl for sl in skill_lines if isinstance(sl, dict) and str(sl.get("items", "")).strip()
-    ]
-    if valid_skill_lines:
+    if skill_lines:
         add_section("Technical Skills")
-        for sl in valid_skill_lines:
-            lbl = str(sl.get("label") or "Skills").strip()
-            items = str(sl.get("items") or "").strip()
-            story.append(Paragraph(f"<b>{escape(lbl)}:</b> {escape(items)}", body_style))
+        for sl in skill_lines:
+            story.append(Paragraph(f"<b>{escape(sl['label'])}:</b> {escape(sl['items'])}", body_style))
 
-    # Experience (with right-aligned dates)
     if chosen_exp:
         add_section("Experience")
         for exp in chosen_exp:
             left = f"{escape(str(exp.get('role', '')))} — <font color='#475569'>{escape(str(exp.get('company', '')))}</font>"
             right = escape(str(exp.get("duration", "")))
-            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.40))
-            b_limit = 3 if len(chosen_exp) == 1 else 2
-            for bullet in exp.get("bullets", [])[:b_limit]:
-                story.append(Paragraph(f"• {escape(str(bullet))}", bullet_style))
+            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.28))
+            for bullet in exp.get("bullets", [])[:2]:
+                b_txt = str(bullet.get("text", "") if isinstance(bullet, dict) else bullet).strip()
+                if b_txt:
+                    story.append(Paragraph(f"• {escape(b_txt)}", bullet_style))
 
-    # Projects (with right-aligned short GitHub links)
     if chosen_proj:
         add_section("Projects")
         for proj in chosen_proj:
@@ -441,24 +540,20 @@ def generate_tailored_pdf(
             short_link = _short_url(str(proj.get("link", "")))
             right = f"<a href='{escape(str(proj.get('link', '')))}' color='#1e3a8a'>{escape(short_link)}</a>" if short_link else ""
             story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.40))
-            tech = ", ".join(str(t) for t in proj.get("tech", [])[:7])
+            tech = ", ".join(str(t) for t in proj.get("tech", [])[:7] if str(t).strip().lower() not in never)
             if tech:
                 story.append(Paragraph(escape(tech), tech_line_style))
-            b_limit = 3 if len(chosen_proj) <= 2 else 2
-            for bullet in proj.get("bullets", [])[:b_limit]:
-                story.append(Paragraph(f"• {escape(str(bullet))}", bullet_style))
+            for b_txt in select_best_bullets(proj, job, limit=2):
+                story.append(Paragraph(f"• {escape(b_txt)}", bullet_style))
 
-    # Education (with right-aligned year/score)
     education = profile.get("education") or []
     if education:
         add_section("Education")
         for edu in education[:2]:
             left = f"{escape(str(edu.get('degree', '')))} — <font color='#475569'>{escape(str(edu.get('institution', '')))}</font>"
-            right_parts = [str(edu.get("year", "")).strip(), str(edu.get("score", "")).strip()]
-            right = escape(" | ".join(p for p in right_parts if p))
-            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.40))
+            right = escape(" | ".join(p for p in [str(edu.get("year", "")).strip(), str(edu.get("score", "")).strip()] if p))
+            story.append(_right_aligned_row(left, right, left_head, right_head, content_width, right_ratio=0.36))
 
-    # Certifications
     if chosen_certs:
         add_section("Certifications")
         for c in chosen_certs:

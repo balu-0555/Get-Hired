@@ -839,6 +839,71 @@ def test_six_polish_fixes():
         assert f"JD keywords: {sw}" not in all_reasons
 
 
+def test_step2_resume_content_rules():
+    import asyncio
+    from app.ollama_client import generate_tailored_summary
+    from app.resume_pdf import build_default_skill_lines, choose_track_for_job, select_best_bullets
+
+    prof = _fixture_profile()
+    prof["core_skills"] = ["Python", "SQL", "Git"]
+    prof["never_on_resumes"] = ["PHP", "Computer Vision"]
+    prof["skills"]["confirmed_extra"] = ["PHP", "Computer Vision"]
+    prof["projects"] = [
+        {
+            "name": "Multi-Theme App",
+            "tech": ["Python", "Playwright", "FastAPI", "PostgreSQL"],
+            "tracks": ["qa", "backend"],
+            "bullets": [
+                {"text": "Built automated Playwright tests cutting regression time by 50%.", "themes": ["testing"]},
+                {"text": "Implemented REST API endpoints with FastAPI and PostgreSQL.", "themes": ["backend", "data"]},
+                {"text": "Added SSRF protections and security headers for tenant isolation.", "themes": ["security"]},
+            ],
+        }
+    ]
+
+    # 1. Track chosen from job title + JD (not fixed default)
+    assert choose_track_for_job({"title": "Backend API Engineer", "description": "FastAPI PostgreSQL REST API"}, prof) == "backend"
+    assert choose_track_for_job({"title": "QA Automation Engineer", "description": "Playwright Pytest regression testing"}, prof) == "qa"
+
+    # 2. Skills: Core skills first, ONLY JD or Core, max 4 lines, NO "Additional Skills", never_on_resumes excluded
+    lines = build_default_skill_lines(
+        prof,
+        matched_skills=["FastAPI", "PHP", "Computer Vision"],
+        track=prof["role_tracks"][1],
+        extra_skills=["PHP", "Computer Vision"],
+    )
+    assert 1 <= len(lines) <= 4
+    assert lines[0]["label"] == "Core Skills"
+    assert all(line["label"] != "Additional Skills" for line in lines)
+    joined = " ".join(line["items"] for line in lines)
+    assert "PHP" not in joined
+    assert "Computer Vision" not in joined
+    assert "FastAPI" in joined
+
+    # 3. Best 2 themed bullets picked by JD
+    qa_bullets = select_best_bullets(prof["projects"][0], {"title": "QA Automation", "description": "Playwright testing security"}, limit=2)
+    assert len(qa_bullets) == 2
+    assert any("Playwright" in b for b in qa_bullets)
+
+    # 4. Summary: 3 sentences (education, strongest evidence, target role), NO skill lists, NO target company
+    s, used_ai = asyncio.run(
+        generate_tailored_summary(
+            {"title": "Backend Engineer", "company": "SecretTargetCorp", "matched_skills": ["FastAPI", "PostgreSQL"]},
+            prof,
+            headline="Backend Engineer",
+            use_ollama=False,
+            selected_experience=prof["experience"],
+            selected_projects=prof["projects"],
+        )
+    )
+    assert used_ai is False
+    assert "SecretTargetCorp" not in s
+    assert "B.Tech CS" in s
+    assert "DemoCorp" in s
+    assert "Backend Engineer" in s
+    assert s.count(".") >= 3
+
+
 def test_theme_switch_and_persistence_markup():
     html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text("utf-8")
     css = (Path(__file__).resolve().parent.parent / "static" / "styles.css").read_text("utf-8")
@@ -861,15 +926,24 @@ def test_theme_switch_and_persistence_markup():
         assert label in html or label in js, f"Missing design v2 label: {label}"
 
 
-def test_prefill_helpers():
-    import asyncio
-    import pytest
-    from app.prefill import _split_name, launch_prefill_assist
+def test_steps_1_3_4_prefill_removed_studio_preview_and_jd():
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text("utf-8")
+    html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text("utf-8")
+    js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text("utf-8")
 
-    assert _split_name("Balaji Annapureddy") == ("Balaji", "Annapureddy")
-    assert _split_name("Single") == ("Single", "")
-    with pytest.raises(ValueError):
-        asyncio.run(launch_prefill_assist("not-a-url", {}))
+    # Step 1: pre-fill removed completely
+    assert not (Path(__file__).resolve().parent.parent / "app" / "prefill.py").exists()
+    assert "Browser extension for auto-fill is planned." in readme
+    assert "playwright" not in readme.lower()
+    assert "btn-prefill-apply" not in html
+    assert "triggerPrefill" not in js
+
+    # Step 3 & 4: full-page Resume Studio + Add project/cert + structured safe JD
+    assert 'id="tab-studio"' in html
+    assert 'id="studio-pdf-frame"' in html
+    assert "+ Add project" in html
+    assert "+ Add certification" in html
+    assert "renderStructuredJD" in js
 
 
 def test_api_end_to_end(tmp_path: Path, monkeypatch):

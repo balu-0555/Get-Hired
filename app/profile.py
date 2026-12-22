@@ -62,7 +62,7 @@ def _normalize_profile(data: dict[str, Any]) -> dict[str, Any]:
             base[key] = {**base[key], **data[key]}
         elif key in data:
             base[key] = data[key]
-    for key in ("role_tracks", "education", "projects", "experience", "certifications"):
+    for key in ("role_tracks", "education", "projects", "experience", "certifications", "core_skills", "never_on_resumes"):
         if isinstance(data.get(key), list):
             base[key] = data[key]
     return base
@@ -96,6 +96,8 @@ def default_profile() -> dict[str, Any]:
             "data_and_ai": [],
             "fundamentals": [],
         },
+        "core_skills": [],
+        "never_on_resumes": [],
         "role_tracks": [],
         "education": [],
         "projects": [],
