@@ -1554,6 +1554,51 @@ def test_bullet_rewriter_critic_and_html_templates():
         assert "TECHNICAL SKILLS" in html_out.upper()
 
 
+def test_dynamic_skill_categories_and_github_import_helpers():
+    from app.github_import import _repo_to_project_draft, parse_github_target
+    from app.profile import _normalize_profile
+
+    # 1. User-defined categories (e.g., Sales / Design) preserved with NO hardcoded empty default headings injected
+    prof = _normalize_profile({
+        "identity": {"full_name": "Jordan Demo"},
+        "skills": {"Sales & CRM": ["Salesforce", "HubSpot"], "Analytics": ["Excel"]},
+    })
+    assert list(prof["skills"].keys()) == ["Sales & CRM", "Analytics"]
+    for unwanted in ("frameworks", "databases_and_tools", "data_and_ai", "fundamentals"):
+        assert unwanted not in prof["skills"]
+
+    # 2. GitHub URL / username parsing
+    assert parse_github_target("octocat") == ("octocat", "")
+    assert parse_github_target("https://github.com/octocat") == ("octocat", "")
+    assert parse_github_target("https://github.com/octocat/hello-world.git") == ("octocat", "hello-world")
+    assert parse_github_target("https://example.com/not-github") == ("", "")
+
+    # 3. Repo metadata + README -> clean review draft (no invented numbers)
+    draft = _repo_to_project_draft(
+        {
+            "name": "ticket-triage-cli",
+            "description": "CLI tool that categorizes support tickets automatically",
+            "html_url": "https://github.com/demo/ticket-triage-cli",
+            "language": "Python",
+            "topics": ["cli", "helpdesk-automation"],
+        },
+        readme_text="# Ticket Triage\n\nRuns locally with SQLite storage and zero external APIs.\n",
+    )
+    assert draft["name"] == "ticket-triage-cli"
+    assert "Python" in draft["tech"] and "Cli" in draft["tech"]
+    assert len(draft["bullets"]) == 2
+    assert "SQLite" in draft["bullets"][1]
+
+    # 4. UI controls present
+    html = (Path(__file__).resolve().parent.parent / "static" / "index.html").read_text("utf-8")
+    js = (Path(__file__).resolve().parent.parent / "static" / "app.js").read_text("utf-8")
+    assert 'id="btn-add-skill-cat"' in html
+    assert 'id="btn-pf-import-github"' in html
+    assert 'id="pf-projects-grid"' in html
+    assert "applySelectedGithubProjects" in js
+    assert "moveSkillCat" in js
+
+
 def test_api_end_to_end(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "test.db"
     exports_dir = tmp_path / "exports"

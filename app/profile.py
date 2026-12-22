@@ -57,11 +57,20 @@ def flatten_skills(profile: dict[str, Any]) -> list[str]:
 
 def _normalize_profile(data: dict[str, Any]) -> dict[str, Any]:
     base = default_profile()
-    for key in ("identity", "preferences", "skills"):
+    for key in ("identity", "preferences"):
         if isinstance(data.get(key), dict):
             base[key] = {**base[key], **data[key]}
         elif key in data:
             base[key] = data[key]
+    # Keep user-defined skill categories EXACTLY as provided (never inject hardcoded empty headings!)
+    if isinstance(data.get("skills"), dict):
+        base["skills"] = {
+            str(k).strip(): [str(item).strip() for item in v if str(item).strip()]
+            for k, v in data["skills"].items()
+            if str(k).strip() and isinstance(v, list)
+        }
+    elif "skills" in data:
+        base["skills"] = data["skills"]
     for key in ("role_tracks", "education", "projects", "experience", "certifications", "core_skills", "never_on_resumes"):
         if isinstance(data.get(key), list):
             base[key] = data[key]

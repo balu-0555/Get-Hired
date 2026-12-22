@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
@@ -23,6 +24,7 @@ from app.eligibility import ELIGIBILITY_LABELS, compute_verdict, evaluate_eligib
 from app.fresher_meta import build_fresher_checklist, extract_fresher_meta
 from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
 from app.bullet_rewriter import rewrite_selected_bullets
+from app.github_import import import_github_projects
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
 from app.profile import flatten_skills, load_profile, save_profile
 from app.resume_import import extract_resume_facts_from_pdf
@@ -479,6 +481,24 @@ def api_save_profile(payload: ProfilePayload, response: Response) -> dict[str, A
         "rescored_jobs": 0,
         "timing_ms": elapsed_ms,
     }
+
+
+class GitHubImportRequest(BaseModel):
+    url_or_user: str
+    limit: int = Field(default=8, ge=1, le=12)
+
+
+@app.post("/api/profile/import-github")
+async def api_import_github(req: GitHubImportRequest) -> dict[str, Any]:
+    """Fetch public GitHub repos for review (does NOT save to profile automatically)."""
+    try:
+        return await import_github_projects(req.url_or_user, limit=req.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub API returned HTTP {exc.response.status_code}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"GitHub import failed: {exc}") from exc
 
 
 @app.post("/api/profile/import-pdf")

@@ -2,6 +2,12 @@
 
 All notable changes to Get-Hired are documented here following [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-22 — Dynamic Skill Categories & GitHub Project Importer
+
+### Added
+- Dynamic, user-defined skill categories in Profile: **add, rename, delete, and reorder** any heading (e.g., `Sales & CRM`, `Design Tools`, `QA & Testing`). Empty headings are hidden and no default empty tech headings are injected.
+- Profile **Projects** editor (add/edit/delete name, link, tech, bullets) plus **Import from GitHub** (`app/github_import.py`, `POST /api/profile/import-github`) supporting usernames, profile URLs, and single repo URLs with a checkbox review step before saving.
+
 ## [0.2.1] - 2026-12-22 — Resume Engine Upgrade (Playwright HTML/CSS PDF + Fact-Checked Bullet Rewriter)
 
 ### Added

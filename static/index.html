@@ -14,7 +14,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body>
   <div class="app-shell">
@@ -247,8 +247,31 @@
           </div>
 
           <div class="card">
-            <h3 class="card-title">Skills</h3>
+            <div class="row-between wrap gap-xs">
+              <div>
+                <h3 class="card-title">Skills</h3>
+                <p class="muted small">Create, rename, reorder, or delete any heading (e.g. Sales &amp; CRM, Design Tools, QA &amp; Testing). Empty headings are hidden.</p>
+              </div>
+              <button type="button" id="btn-add-skill-cat" class="btn btn-outline btn-xs">+ Add category</button>
+            </div>
             <div id="pf-skills-grid" class="stack mt-sm"></div>
+          </div>
+
+          <div class="card">
+            <div class="row-between wrap gap-xs">
+              <div>
+                <h3 class="card-title">Projects</h3>
+                <p class="muted small">Add projects manually or import from a public GitHub profile/repo URL. Nothing saves until you review and click Save and re-score.</p>
+              </div>
+              <button type="button" id="btn-pf-add-project" class="btn btn-outline btn-xs">+ Add project</button>
+            </div>
+            <div class="row gap-xs mt-sm wrap">
+              <input id="pf-github-import-url" class="input flex-1" placeholder="GitHub username or URL (e.g. https://github.com/username or user/repo)" />
+              <button type="button" id="btn-pf-import-github" class="btn btn-outline">Import from GitHub</button>
+            </div>
+            <p id="pf-github-status" class="muted small mt-xs"></p>
+            <div id="pf-github-review" class="stack gap-xs mt-xs hidden"></div>
+            <div id="pf-projects-grid" class="stack gap-xs mt-sm"></div>
           </div>
 
           <div class="card">
@@ -420,6 +443,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

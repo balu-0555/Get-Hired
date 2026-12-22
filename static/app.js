@@ -9,6 +9,9 @@ let state = {
   lastVisitIso: null,
   bulletRewrites: [],
   bulletOverrides: {},
+  skillCategories: [], // [{key, label, items}]
+  profileProjects: [], // editable project objects
+  githubDrafts: [],
 };
 
 const STATUS_OPTIONS = ["new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"];
@@ -262,6 +265,190 @@ function populateTrackSelects() {
   });
 }
 
+function formatCategoryLabel(rawKey) {
+  const s = String(rawKey || "").replace(/_/g, " ").trim();
+  if (!s) return "";
+  return s.split(/\s+/).map((w) => {
+    const wl = w.toLowerCase();
+    if (["qa", "ai", "ml", "ui", "ux", "sql", "api", "apis", "crm", "seo", "erp", "aws", "gcp", "ci/cd"].includes(wl)) {
+      return wl.toUpperCase();
+    }
+    if (wl === "and") return "&";
+    return w.charAt(0).toUpperCase() + w.slice(1);
+  }).join(" ");
+}
+
+function renderProfileSkillCategories() {
+  const grid = document.getElementById("pf-skills-grid");
+  if (!grid) return;
+  if (!state.skillCategories.length) {
+    grid.innerHTML = `<div class="muted small">No skill categories yet. Click <strong>+ Add category</strong> to add your own heading (e.g. Sales &amp; CRM, Languages, Design Tools).</div>`;
+    return;
+  }
+  grid.innerHTML = state.skillCategories.map((cat, idx) => `
+    <div class="row wrap gap-xs w-full" style="align-items:center;">
+      <input class="input pf-cat-label" data-idx="${idx}" style="width:200px; font-weight:600;" value="${esc(cat.label)}" placeholder="Heading (e.g. Sales &amp; CRM)" />
+      <input class="input pf-cat-items flex-1" data-idx="${idx}" value="${esc(cat.items)}" placeholder="Skills (comma-separated)" />
+      <button type="button" class="btn btn-outline btn-xs" title="Move up" onclick="moveSkillCat(${idx}, -1)" ${idx === 0 ? "disabled" : ""}>↑</button>
+      <button type="button" class="btn btn-outline btn-xs" title="Move down" onclick="moveSkillCat(${idx}, 1)" ${idx === state.skillCategories.length - 1 ? "disabled" : ""}>↓</button>
+      <button type="button" class="btn btn-outline btn-xs" title="Delete category" onclick="removeSkillCat(${idx})">✕</button>
+    </div>
+  `).join("");
+}
+
+function syncSkillCatsFromDom() {
+  document.querySelectorAll(".pf-cat-label").forEach((lblEl) => {
+    const idx = parseInt(lblEl.dataset.idx, 10);
+    const itemsEl = document.querySelector(`.pf-cat-items[data-idx="${idx}"]`);
+    if (state.skillCategories[idx]) {
+      state.skillCategories[idx].label = lblEl.value;
+      state.skillCategories[idx].items = itemsEl ? itemsEl.value : "";
+    }
+  });
+}
+
+function addSkillCat() {
+  syncSkillCatsFromDom();
+  state.skillCategories.push({ label: "", items: "" });
+  renderProfileSkillCategories();
+  const inputs = document.querySelectorAll(".pf-cat-label");
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function removeSkillCat(idx) {
+  syncSkillCatsFromDom();
+  state.skillCategories.splice(idx, 1);
+  renderProfileSkillCategories();
+}
+
+function moveSkillCat(idx, dir) {
+  syncSkillCatsFromDom();
+  const target = idx + dir;
+  if (target < 0 || target >= state.skillCategories.length) return;
+  const tmp = state.skillCategories[idx];
+  state.skillCategories[idx] = state.skillCategories[target];
+  state.skillCategories[target] = tmp;
+  renderProfileSkillCategories();
+}
+
+function renderProfileProjects() {
+  const grid = document.getElementById("pf-projects-grid");
+  if (!grid) return;
+  if (!state.profileProjects.length) {
+    grid.innerHTML = `<div class="muted small">No projects yet. Add one manually or click <strong>Import from GitHub</strong>.</div>`;
+    return;
+  }
+  grid.innerHTML = state.profileProjects.map((proj, idx) => {
+    const techStr = (proj.tech || []).join(", ");
+    const bulletsStr = (proj.bullets || []).map((b) => (typeof b === "object" ? b.text : b)).filter(Boolean).join("\n");
+    return `
+      <div class="subcard" style="padding:10px;">
+        <div class="row wrap gap-xs" style="align-items:center;">
+          <input class="input pf-proj-name flex-1" data-idx="${idx}" value="${esc(proj.name || "")}" placeholder="Project name" />
+          <input class="input pf-proj-link flex-1" data-idx="${idx}" value="${esc(proj.link || "")}" placeholder="https://github.com/user/repo" />
+          <button type="button" class="btn btn-outline btn-xs" onclick="removeProfileProject(${idx})">Delete</button>
+        </div>
+        <input class="input pf-proj-tech w-full mt-xs" data-idx="${idx}" value="${esc(techStr)}" placeholder="Tech / tools (comma-separated)" />
+        <textarea class="input pf-proj-bullets w-full mt-xs" data-idx="${idx}" rows="2" placeholder="One bullet per line (action + what it does)">${esc(bulletsStr)}</textarea>
+      </div>`;
+  }).join("");
+}
+
+function syncProjectsFromDom() {
+  document.querySelectorAll(".pf-proj-name").forEach((el) => {
+    const idx = parseInt(el.dataset.idx, 10);
+    if (!state.profileProjects[idx]) return;
+    const linkEl = document.querySelector(`.pf-proj-link[data-idx="${idx}"]`);
+    const techEl = document.querySelector(`.pf-proj-tech[data-idx="${idx}"]`);
+    const bulEl = document.querySelector(`.pf-proj-bullets[data-idx="${idx}"]`);
+    state.profileProjects[idx] = {
+      ...state.profileProjects[idx],
+      name: el.value.trim(),
+      link: linkEl ? linkEl.value.trim() : "",
+      tech: techEl ? techEl.value.split(",").map((s) => s.trim()).filter(Boolean) : [],
+      bullets: bulEl ? bulEl.value.split("\n").map((s) => s.trim()).filter(Boolean) : [],
+    };
+  });
+}
+
+function addProfileProject() {
+  syncProjectsFromDom();
+  state.profileProjects.unshift({ name: "", link: "", tech: [], tracks: [], bullets: [] });
+  renderProfileProjects();
+}
+
+function removeProfileProject(idx) {
+  syncProjectsFromDom();
+  state.profileProjects.splice(idx, 1);
+  renderProfileProjects();
+}
+
+async function importGithubToReview() {
+  const input = document.getElementById("pf-github-import-url");
+  const status = document.getElementById("pf-github-status");
+  const review = document.getElementById("pf-github-review");
+  const urlOrUser = (input?.value || "").trim();
+  if (!urlOrUser) {
+    status.textContent = "Enter a GitHub username or repo URL first.";
+    return;
+  }
+  status.textContent = "Fetching public repositories from GitHub...";
+  review.classList.add("hidden");
+  try {
+    const data = await api("/api/profile/import-github", {
+      method: "POST",
+      body: JSON.stringify({ url_or_user: urlOrUser, limit: 8 }),
+    });
+    state.githubDrafts = data.projects || [];
+    if (!state.githubDrafts.length) {
+      status.textContent = `No public non-fork repositories found for ${data.owner}.`;
+      return;
+    }
+    status.textContent = `Found ${state.githubDrafts.length} repo(s) for ${data.owner}. Select the ones to add, then review and save.`;
+    review.innerHTML = state.githubDrafts.map((p, i) => `
+      <label class="subcard check" style="padding:8px; align-items:flex-start; gap:8px; cursor:pointer;">
+        <input type="checkbox" class="gh-draft-cb" value="${i}" checked style="margin-top:3px;" />
+        <div>
+          <strong class="small">${esc(p.name)}</strong>
+          ${p.tech && p.tech.length ? `<span class="muted small"> · ${esc(p.tech.join(", "))}</span>` : ""}
+          <div class="muted small">${esc((p.bullets || [])[0] || "")}</div>
+        </div>
+      </label>
+    `).join("") + `
+      <div class="row-end gap-xs mt-xs">
+        <button type="button" class="btn btn-outline btn-xs" onclick="document.getElementById('pf-github-review').classList.add('hidden')">Cancel</button>
+        <button type="button" class="btn btn-primary btn-xs" onclick="applySelectedGithubProjects()">Add selected to form</button>
+      </div>`;
+    review.classList.remove("hidden");
+  } catch (e) {
+    status.textContent = `GitHub import failed: ${e.message}`;
+  }
+}
+
+function applySelectedGithubProjects() {
+  syncProjectsFromDom();
+  const existingNames = new Set(state.profileProjects.map((p) => String(p.name || "").toLowerCase()));
+  let added = 0;
+  document.querySelectorAll(".gh-draft-cb:checked").forEach((cb) => {
+    const draft = state.githubDrafts[parseInt(cb.value, 10)];
+    if (!draft) return;
+    if (!existingNames.has(draft.name.toLowerCase())) {
+      state.profileProjects.push({
+        name: draft.name,
+        link: draft.link,
+        tech: draft.tech || [],
+        tracks: [],
+        bullets: draft.bullets || [],
+      });
+      existingNames.add(draft.name.toLowerCase());
+      added++;
+    }
+  });
+  document.getElementById("pf-github-review").classList.add("hidden");
+  document.getElementById("pf-github-status").textContent = `Added ${added} project(s) to the form below. Edit any wording and click Save and re-score.`;
+  renderProfileProjects();
+}
+
 /* ---------- Profile Form ---------- */
 function populateProfileForm(p) {
   const id = p.identity || {};
@@ -284,19 +471,19 @@ function populateProfileForm(p) {
   document.getElementById("pf-world-remote").checked = pref.include_worldwide_remote !== false;
   document.getElementById("pf-visa").checked = pref.include_visa_sponsorship !== false;
 
-  const grid = document.getElementById("pf-skills-grid");
-  grid.innerHTML = Object.entries(p.skills || {})
-    .map(
-      ([k, arr]) => `
-        <div class="row wrap gap-xs w-full">
-          <label class="muted small" style="width:180px; font-weight:700;">${esc(k.replace(/_/g, " "))}</label>
-          <input class="input pf-skill-input flex-1" data-group="${esc(k)}" value="${esc((arr || []).join(", "))}" />
-        </div>`
-    )
-    .join("");
+  // Hide empty default headings; show only user's populated categories in clean Title Case
+  state.skillCategories = Object.entries(p.skills || {})
+    .filter(([, arr]) => Array.isArray(arr) && arr.length > 0)
+    .map(([k, arr]) => ({ label: formatCategoryLabel(k), items: arr.join(", ") }));
+  renderProfileSkillCategories();
+
+  state.profileProjects = JSON.parse(JSON.stringify(p.projects || []));
+  renderProfileProjects();
 }
 
 function readProfileFromForm() {
+  syncSkillCatsFromDom();
+  syncProjectsFromDom();
   const base = JSON.parse(JSON.stringify(state.profile || {}));
   base.identity = {
     ...(base.identity || {}),
@@ -322,11 +509,16 @@ function readProfileFromForm() {
   };
   base.core_skills = splitList("pf-core-skills");
   base.never_on_resumes = splitList("pf-never-skills");
-  const skills = { ...(base.skills || {}) };
-  document.querySelectorAll(".pf-skill-input").forEach((el) => {
-    skills[el.dataset.group] = el.value.split(",").map((s) => s.trim()).filter(Boolean);
+  const skills = {};
+  state.skillCategories.forEach((cat) => {
+    const label = String(cat.label || "").trim();
+    const items = String(cat.items || "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (label && items.length) {
+      skills[label] = items;
+    }
   });
   base.skills = skills;
+  base.projects = state.profileProjects.filter((pr) => String(pr.name || "").trim());
   return base;
 }
 
@@ -1289,6 +1481,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-cancel-add-cert").addEventListener("click", () => document.getElementById("studio-add-cert-box").classList.add("hidden"));
   document.getElementById("btn-save-add-cert").addEventListener("click", saveNewCertToProfile);
   document.getElementById("btn-rewrite-bullets")?.addEventListener("click", rewriteStudioBullets);
+  document.getElementById("btn-add-skill-cat")?.addEventListener("click", addSkillCat);
+  document.getElementById("btn-pf-add-project")?.addEventListener("click", addProfileProject);
+  document.getElementById("btn-pf-import-github")?.addEventListener("click", importGithubToReview);
   document.getElementById("btn-copy-cover").addEventListener("click", () => {
     navigator.clipboard.writeText(document.getElementById("tailor-cover-note").value);
   });
