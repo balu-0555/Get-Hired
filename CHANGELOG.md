@@ -2,6 +2,14 @@
 
 All notable changes to Get-Hired are documented here following [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-22 — Resume Engine Upgrade (Playwright HTML/CSS PDF + Fact-Checked Bullet Rewriter)
+
+### Added
+- Modern HTML/CSS → Playwright A4 PDF renderer (`app/resume_html.py`) with two ATS-safe single-column templates (`modern` and `minimal`), clickable links, and automatic 1-page density fitting (normal → compact → tight). ReportLab remains as a fallback when Playwright/Chromium is unavailable.
+- Per-bullet LLM rewriter (`app/bullet_rewriter.py`, `POST /api/jobs/{job_id}/rewrite-bullets`) defaulting to local **Ollama (`qwen2.5:3b`)** with optional OpenAI-compatible cloud API via env vars (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`).
+- Programmatic anti-hallucination critic rejecting any rewrite that invents or drops numbers, mentions the target company, or claims a tool/skill absent from the source bullet and verified profile.
+- Resume Studio **AI bullet rewrites (fact-checked)** panel with **Before → After** diff cards and per-bullet Accept/Revert toggles feeding directly into live preview and PDF export.
+
 ## [0.2.0] - 2026-12-22 — M1: Finish the Core
 
 ### Added

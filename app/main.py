@@ -22,10 +22,11 @@ from app.db import get_conn, init_db, row_to_job, upsert_job, utc_now
 from app.eligibility import ELIGIBILITY_LABELS, compute_verdict, evaluate_eligibility
 from app.fresher_meta import build_fresher_checklist, extract_fresher_meta
 from app.matcher import compute_skill_gaps, match_job_to_profile, split_jd_requirements
+from app.bullet_rewriter import rewrite_selected_bullets
 from app.ollama_client import check_ollama, generate_cover_note, generate_tailored_summary
 from app.profile import flatten_skills, load_profile, save_profile
 from app.resume_import import extract_resume_facts_from_pdf
-from app.resume_pdf import build_tailoring_draft, generate_tailored_pdf
+from app.resume_pdf import build_tailoring_draft, generate_tailored_pdf, select_best_bullets
 from app.sources.arbeitnow import fetch_arbeitnow
 from app.sources.ats import fetch_ashby, fetch_greenhouse, fetch_lever
 from app.sources.base import normalize_posting
@@ -890,6 +891,43 @@ def api_delete_job(job_id: int) -> dict[str, bool]:
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Job not found")
     return {"deleted": True}
+
+
+class RewriteBulletsRequest(BaseModel):
+    track_id: str = ""
+    selected_experience: list[int] = Field(default_factory=list)
+    selected_projects: list[int] = Field(default_factory=list)
+    model: str = ""
+
+
+@app.post("/api/jobs/{job_id}/rewrite-bullets")
+async def api_rewrite_bullets(job_id: int, req: RewriteBulletsRequest) -> dict[str, Any]:
+    """Rewrite selected experience & project bullets using local Ollama (or optional cloud API)
+    with a Resume-Matcher-style anti-hallucination critic verifying numbers, tools, and company names.
+    """
+    profile = load_profile()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Job not found")
+        job = row_to_job(row)
+
+    draft = build_tailoring_draft(job, profile, track_id=req.track_id)
+    exp_list = profile.get("experience") or []
+    proj_list = profile.get("projects") or []
+    exp_indices = req.selected_experience if req.selected_experience else draft["selected_experience"]
+    proj_indices = req.selected_projects if req.selected_projects else draft["selected_projects"]
+    chosen_exp = [exp_list[i] for i in exp_indices if isinstance(i, int) and 0 <= i < len(exp_list)]
+    chosen_proj = [proj_list[i] for i in proj_indices if isinstance(i, int) and 0 <= i < len(proj_list)]
+
+    return await rewrite_selected_bullets(
+        job=job,
+        profile=profile,
+        selected_experience=chosen_exp,
+        selected_projects=chosen_proj,
+        select_project_bullets_fn=select_best_bullets,
+        model=req.model,
+    )
 
 
 @app.post("/api/jobs/{job_id}/tailor-draft")

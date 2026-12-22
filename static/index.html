@@ -14,7 +14,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
   <div class="app-shell">
@@ -337,6 +337,15 @@
 
             <div class="card">
               <div class="row-between wrap gap-xs">
+                <h3 class="card-title">AI bullet rewrites (fact-checked)</h3>
+                <button type="button" id="btn-rewrite-bullets" class="btn btn-outline btn-xs">Rewrite bullets (local AI)</button>
+              </div>
+              <p id="rewrite-bullets-status" class="muted small mt-xs">Uses local Ollama (or optional cloud API via env) to tighten selected bullets to match the JD. Rejects invented numbers, tools, or company names.</p>
+              <div id="studio-bullet-diffs" class="stack gap-xs mt-xs"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between wrap gap-xs">
                 <h3 class="card-title">Certifications</h3>
                 <button type="button" id="btn-add-cert" class="btn btn-outline btn-xs">+ Add certification</button>
               </div>
@@ -411,6 +420,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

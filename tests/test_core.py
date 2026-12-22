@@ -1487,6 +1487,73 @@ def test_m1_core_resume_two_pdfs_and_bond_speed(tmp_path: Path, monkeypatch):
     assert (time.perf_counter() - t0) < 0.05
 
 
+def test_bullet_rewriter_critic_and_html_templates():
+    from app.bullet_rewriter import verify_bullet_rewrite
+    from app.resume_html import render_resume_html
+
+    allowed = {"Python", "Docker", "Kubernetes", "MLflow", "CI/CD", "FastAPI"}
+    orig = "Built containerized APIs serving 1,200 req/min on Kubernetes."
+
+    # Valid tightened rewrite preserving exact number & verified tools
+    ok, reason = verify_bullet_rewrite(
+        orig,
+        "Deployed containerized Python APIs on Kubernetes serving 1,200 req/min.",
+        allowed,
+        company="AcmeCorp Inc.",
+    )
+    assert ok is True and reason == "verified"
+
+    # Rejects invented number
+    ok, reason = verify_bullet_rewrite(
+        orig,
+        "Deployed containerized APIs serving 1,200 req/min, cutting latency by 40%.",
+        allowed,
+    )
+    assert ok is False and "invented number" in reason
+
+    # Rejects dropped number
+    ok, reason = verify_bullet_rewrite(
+        orig,
+        "Deployed high-traffic containerized APIs on Kubernetes.",
+        allowed,
+    )
+    assert ok is False and "dropped number" in reason
+
+    # Rejects target company name
+    ok, reason = verify_bullet_rewrite(
+        orig,
+        "Built containerized APIs serving 1,200 req/min for AcmeCorp.",
+        allowed,
+        company="AcmeCorp Inc.",
+    )
+    assert ok is False and "company" in reason
+
+    # Rejects unverified tool/skill
+    ok, reason = verify_bullet_rewrite(
+        orig,
+        "Built containerized APIs serving 1,200 req/min on Kubernetes using Terraform.",
+        allowed,
+    )
+    assert ok is False and "terraform" in reason.lower()
+
+    # Both HTML templates render safely with zero raw script injection
+    for tpl in ("modern", "minimal"):
+        html_out = render_resume_html(
+            identity={"full_name": "Alex <script>Rivera</script>", "email": "alex@example.com"},
+            headline="MLOps Engineer",
+            summary_text="Built inference APIs serving 1,200 req/min.",
+            skill_lines=[{"label": "Core Skills", "items": "Python, Docker, Kubernetes"}],
+            chosen_exp=[],
+            chosen_proj=[],
+            education=[{"degree": "B.S. CS", "institution": "Sample Univ", "year": "2026"}],
+            chosen_certs=[],
+            never_set=set(),
+            template=tpl,
+        )
+        assert "<script>" not in html_out
+        assert "TECHNICAL SKILLS" in html_out.upper()
+
+
 def test_api_end_to_end(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "test.db"
     exports_dir = tmp_path / "exports"

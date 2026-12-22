@@ -567,6 +567,67 @@ def generate_tailored_pdf(
         bulletIndent=3, spaceAfter=1.2, textColor=BODY,
     )
 
+    bullet_overrides = ov.get("bullet_overrides") if isinstance(ov.get("bullet_overrides"), dict) else {}
+
+    def _resolve_bullets(raw_bullets: list[str], prefix: str, limit: int) -> list[str]:
+        out: list[str] = []
+        for idx, txt in enumerate(raw_bullets[:limit]):
+            key = f"{prefix}:{idx}"
+            val = str(bullet_overrides.get(key) or txt).strip()
+            if val:
+                out.append(val)
+        return out
+
+    # Primary renderer: modern HTML/CSS -> Playwright A4 PDF (same approach as Resume-Matcher & career-ops).
+    # Falls back cleanly to ReportLab if Playwright/Chromium is unavailable (e.g. minimal CI container).
+    html_template = "minimal" if template_name == "minimal" else "modern"
+    use_playwright = ov.get("renderer") != "reportlab"
+    if use_playwright:
+        try:
+            from app.resume_html import render_html_to_pdf_playwright, render_resume_html
+
+            education = profile.get("education") or []
+            for bullet_limit, densities in ((3, ("normal", "compact")), (2, ("normal", "compact", "tight"))):
+                if bullet_limit == 3 and not (
+                    any(len(p.get("bullets") or []) >= 3 for p in chosen_proj)
+                    or any(len(e.get("bullets") or []) >= 3 for e in chosen_exp)
+                ):
+                    continue
+                exp_render = []
+                for exp in chosen_exp:
+                    raw_eb = [str(b.get("text", "") if isinstance(b, dict) else b).strip() for b in (exp.get("bullets") or [])]
+                    exp_render.append({
+                        **exp,
+                        "_resolved_bullets": _resolve_bullets(raw_eb, f"exp:{exp.get('company', '')}", bullet_limit),
+                    })
+                proj_render = []
+                for proj in chosen_proj:
+                    raw_pb = select_best_bullets(proj, job, limit=bullet_limit)
+                    proj_render.append({
+                        **proj,
+                        "_resolved_bullets": _resolve_bullets(raw_pb, f"proj:{proj.get('name', '')}", bullet_limit),
+                    })
+                for density in densities:
+                    html_doc = render_resume_html(
+                        identity=identity,
+                        headline=headline,
+                        summary_text=summary_text,
+                        skill_lines=skill_lines,
+                        chosen_exp=exp_render,
+                        chosen_proj=proj_render,
+                        education=education,
+                        chosen_certs=chosen_certs,
+                        never_set=never,
+                        template=html_template,
+                        density=density,
+                    )
+                    pages = render_html_to_pdf_playwright(html_doc, out_path)
+                    if pages <= 1:
+                        return out_path
+            return out_path
+        except Exception:
+            pass
+
     def _build_with_bullet_limit(bullet_limit: int) -> int:
         doc = SimpleDocTemplate(
             str(out_path),

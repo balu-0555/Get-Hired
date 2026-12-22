@@ -7,6 +7,8 @@ let state = {
   jobs: [],
   selectedJobId: null,
   lastVisitIso: null,
+  bulletRewrites: [],
+  bulletOverrides: {},
 };
 
 const STATUS_OPTIONS = ["new", "saved", "applied", "oa", "interview", "offer", "rejected", "skipped"];
@@ -926,6 +928,79 @@ function renderSkillLines(skillLines) {
     </div>`).join("");
 }
 
+function renderBulletDiffs() {
+  const wrap = document.getElementById("studio-bullet-diffs");
+  if (!wrap) return;
+  const items = state.bulletRewrites || [];
+  if (!items.length) {
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.innerHTML = items.map((it, idx) => {
+    const accepted = !!state.bulletOverrides[it.key];
+    const badgeCls = it.status === "rewritten" ? "pill-good" : (it.status === "rejected" ? "pill-bad" : "");
+    const btnHtml = it.status === "rewritten"
+      ? `<button type="button" class="btn btn-xs ${accepted ? "btn-primary" : "btn-outline"}" onclick="toggleBulletRewrite(${idx})">${accepted ? "Accepted ✓" : "Use rewrite"}</button>`
+      : "";
+    return `
+      <div class="subcard" style="padding:8px;">
+        <div class="row-between wrap gap-xs">
+          <strong class="small">${esc(it.label)}</strong>
+          <div class="row gap-xs" style="align-items:center;">
+            <span class="pill-badge ${badgeCls}">${esc(it.status)}</span>
+            ${btnHtml}
+          </div>
+        </div>
+        <div class="small muted" style="margin-top:4px;"><strong>Before:</strong> ${esc(it.original)}</div>
+        ${it.status === "rewritten" ? `<div class="small" style="margin-top:2px;"><strong>After:</strong> ${esc(it.rewritten)}</div>` : ""}
+        ${it.status === "rejected" && it.rejected_candidate ? `<div class="small error-text" style="margin-top:2px;"><strong>Blocked:</strong> ${esc(it.rejected_candidate)} (${esc(it.reason)})</div>` : `<div class="small muted" style="margin-top:2px;">${esc(it.reason)}</div>`}
+      </div>`;
+  }).join("");
+}
+
+function toggleBulletRewrite(idx) {
+  const it = state.bulletRewrites[idx];
+  if (!it || it.status !== "rewritten") return;
+  if (state.bulletOverrides[it.key]) {
+    delete state.bulletOverrides[it.key];
+  } else {
+    state.bulletOverrides[it.key] = it.rewritten;
+  }
+  renderBulletDiffs();
+  refreshPdfPreview();
+}
+
+async function rewriteStudioBullets() {
+  if (!state.activeTailorJob) return;
+  const btn = document.getElementById("btn-rewrite-bullets");
+  const status = document.getElementById("rewrite-bullets-status");
+  btn.disabled = true;
+  status.textContent = "Rewriting bullets with fact-check guard...";
+  try {
+    const res = await api(`/api/jobs/${state.activeTailorJob.id}/rewrite-bullets`, {
+      method: "POST",
+      body: JSON.stringify({
+        track_id: document.getElementById("tailor-track").value,
+        selected_experience: Array.from(document.querySelectorAll(".studio-exp-check:checked")).map((el) => parseInt(el.value, 10)),
+        selected_projects: Array.from(document.querySelectorAll(".studio-proj-check:checked")).map((el) => parseInt(el.value, 10)),
+      }),
+    });
+    state.bulletRewrites = res.items || [];
+    state.bulletOverrides = {};
+    // Auto-accept verified rewrites so live preview updates right away (user can revert any line)
+    state.bulletRewrites.forEach((it) => {
+      if (it.status === "rewritten") state.bulletOverrides[it.key] = it.rewritten;
+    });
+    status.textContent = `Provider: ${res.provider} · ${res.rewritten_count} verified rewrite(s) · ${res.rejected_count} blocked by guard.`;
+    renderBulletDiffs();
+    refreshPdfPreview();
+  } catch (e) {
+    status.textContent = `Rewrite failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function collectStudioOverrides() {
   const skillLines = Array.from(document.querySelectorAll(".studio-skill-label")).map((lblEl) => {
     const idx = lblEl.dataset.idx;
@@ -940,6 +1015,7 @@ function collectStudioOverrides() {
     selected_experience: Array.from(document.querySelectorAll(".studio-exp-check:checked")).map((el) => parseInt(el.value, 10)),
     selected_projects: Array.from(document.querySelectorAll(".studio-proj-check:checked")).map((el) => parseInt(el.value, 10)),
     selected_certifications: Array.from(document.querySelectorAll(".studio-cert-check:checked")).map((el) => parseInt(el.value, 10)),
+    bullet_overrides: { ...(state.bulletOverrides || {}) },
   };
 }
 
@@ -1212,6 +1288,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btn-add-cert").addEventListener("click", () => document.getElementById("studio-add-cert-box").classList.toggle("hidden"));
   document.getElementById("btn-cancel-add-cert").addEventListener("click", () => document.getElementById("studio-add-cert-box").classList.add("hidden"));
   document.getElementById("btn-save-add-cert").addEventListener("click", saveNewCertToProfile);
+  document.getElementById("btn-rewrite-bullets")?.addEventListener("click", rewriteStudioBullets);
   document.getElementById("btn-copy-cover").addEventListener("click", () => {
     navigator.clipboard.writeText(document.getElementById("tailor-cover-note").value);
   });
