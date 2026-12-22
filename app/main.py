@@ -106,13 +106,13 @@ class JobUpdateRequest(BaseModel):
 
 class TailorDraftRequest(BaseModel):
     track_id: str = ""
-    use_ollama: bool = True
+    use_ollama: bool = False
     extra_skills: list[str] = Field(default_factory=list)
 
 
 class TailorRequest(BaseModel):
     track_id: str = ""
-    use_ollama: bool = True
+    use_ollama: bool = False
     model: str = ""
     extra_skills: list[str] = Field(default_factory=list)
     persist_extra_skills: bool = False

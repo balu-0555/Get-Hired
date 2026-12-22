@@ -13,6 +13,7 @@ TAG_LANGUAGE_MISMATCH = "language_mismatch"
 TAG_CLEARANCE_LOCKED = "clearance_locked"
 TAG_OFF_TARGET = "off_target_role"
 TAG_INSTITUTE_LOCKED = "institute_restricted"
+TAG_DEGREE_LOCKED = "degree_restricted"
 TAG_UNCLEAR = "unclear"
 
 ELIGIBILITY_LABELS = {
@@ -25,6 +26,7 @@ ELIGIBILITY_LABELS = {
     TAG_CLEARANCE_LOCKED: "Security Clearance / Citizenship",
     TAG_OFF_TARGET: "Off-Target Role",
     TAG_INSTITUTE_LOCKED: "Institute Restricted",
+    TAG_DEGREE_LOCKED: "Degree Restricted (Master's)",
     TAG_UNCLEAR: "Location Unclear",
 }
 
@@ -42,7 +44,8 @@ OFF_TARGET_TITLE_PATTERNS = [
     r"\btalent\s+acquisition\b",
     r"\bhuman\s+resources\b",
     r"\bcommunity\s*&\s*belonging\b",
-    r"\bmarketing\s+manager\b",
+    r"\bmarketing\b",
+    r"\bdigital\s+marketing\b",
     r"\bbrand\s+manager\b",
     r"\bgraphic\s+designer\b",
     r"\bvideo\s+editor\b",
@@ -65,6 +68,24 @@ OFF_TARGET_TITLE_PATTERNS = [
     r"\belectronics\s+(?:design|engineer|developer|hardware)\b",
 ]
 
+MASTERS_REQUIRED_PATTERNS = [
+    r"\bacademic\s+qualification\s*:\s*master'?s\b",
+    r"\bmaster'?s\s+degree\s+(?:is\s+)?required\b",
+    r"\bmust\s+hold\s+a\s+master'?s\b",
+    r"\b(?:m\.?tech|m\.?s\.?|m\.?sc|phd)\s+(?:degree\s+)?(?:is\s+)?(?:required|mandatory)\b",
+    r"\bqualification\s*:\s*(?:master'?s|m\.?tech|m\.?s\.?|m\.?sc|phd)\b",
+]
+
+MIXED_FRESHER_EXP_RE = re.compile(
+    r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+of\s+experience\s*\(\s*freshers?\s+(?:can|may)\s+(?:also\s+)?apply\s*\)",
+    re.IGNORECASE,
+)
+
+EXTENSIVE_EXP_RE = re.compile(
+    r"\bextensive\s+(?:hands[\s-]on\s+)?experience\b",
+    re.IGNORECASE,
+)
+
 INSTITUTE_ONLY_RE = re.compile(
     r"(?:\binstitute\s*:\s*([^.!?\n]{3,60}?)\s+only\b|\b((?:iit|nit|iiit|bits)(?:\s+[a-z]+)?)\s+only\b|\bonly\s+(?:for\s+)?((?:iit|nit|iiit|bits)(?:\s+[a-z]+)?)\s+(?:graduates?|students?|alumni|candidates?)\b)",
     re.IGNORECASE,
@@ -76,12 +97,14 @@ CLEARANCE_DEALBREAKER_PATTERNS = [
     r"\bts/?sci\b",
     r"\bsecret\s+clearance\b",
     r"\btop\s+secret\b",
+    r"\bpoly(?:graph)?\s+(?:level\s+)?clearance\b",
+    r"\blevel\s+clearance\b",
     r"\bitar\b",
     r"\bdefense\s+clearance\b",
     r"\bgovernment\s+clearance\b",
     r"\bcitizenship\s+(?:is\s+)?required\b",
     r"\bmust\s+be\s+a\s+(?:us|u\.s\.|german|eu|uk|canadian|australian)\s+citizen\b",
-    r"\bactive\s+(?:dod|secret|ts)\s+clearance\b",
+    r"\bactive\s+(?:dod|secret|ts|full\s+scope\s+poly)\s+(?:level\s+)?clearance\b",
 ]
 
 # Stopword/cue detection for non-English postings (common on global/EU boards like Arbeitnow)
@@ -107,8 +130,9 @@ NON_ENGLISH_CUES: dict[str, list[str]] = {
 CHECKED_LANGUAGES = [
     "french", "german", "spanish", "dutch", "italian", "portuguese", "japanese",
     "korean", "mandarin", "chinese", "arabic", "russian", "polish", "swedish",
-    "norwegian", "danish", "finnish", "turkish", "tamil", "kannada", "malayalam",
-    "marathi", "bengali", "gujarati", "punjabi", "odia", "urdu",
+    "norwegian", "danish", "finnish", "turkish", "burmese", "myanmar", "vietnamese",
+    "thai", "indonesian", "malay", "tagalog", "hebrew", "fula", "fulani", "swahili",
+    "tamil", "kannada", "malayalam", "marathi", "bengali", "gujarati", "punjabi", "odia", "urdu",
 ]
 
 
@@ -136,6 +160,13 @@ def detect_language_issue(
         for lang in langs_in_title:
             if lang and lang not in known and lang != "english":
                 return f"Requires {lang.title()} language (bilingual role)"
+
+    # 1c. Language-specific contributor/translator/speaker titles (e.g., "Burmese Language Project Contributor")
+    for lang in CHECKED_LANGUAGES:
+        if lang in known:
+            continue
+        if re.search(rf"\b{lang}\s+(?:language|speaker|translator|interpreter|annotator|contributor|writer|reviewer|specialist)\b", title_low):
+            return f"Requires {lang.title()} language"
 
     # 2. Check if the posting text itself is written in a non-English language
     for lang, patterns in NON_ENGLISH_CUES.items():
@@ -212,9 +243,9 @@ NEGATED_VISA_PATTERNS = [
 VISA_PATTERNS = [
     r"\bvisa\s+sponsorship\b",
     r"\bsponsor\s+(?:a\s+)?visa\b",
-    r"\brelocation\s+(?:assistance|package|support|provided)\b",
     r"\bwill\s+sponsor\b",
     r"\bopen\s+to\s+sponsorship\b",
+    r"\binternational\s+relocation\b",
 ]
 
 SENIOR_TITLE_PATTERNS = [
@@ -375,12 +406,14 @@ def classify_location_eligibility(
 
     # Check explicit non-India location strings BEFORE generic "worldwide/global" description matches
     non_india_lock = re.search(
-        r"\b(united states|usa|us only|u\.s\.|canada|united kingdom|uk only|germany|deutschland|france|netherlands|spain|poland|australia|austria|switzerland|ireland|sweden|norway|denmark|finland|italy|belgium|czech|portugal|israel|senegal|philippines|ukraine|serbia|north macedonia|nigeria|kenya|egypt|brazil|mexico|argentina|colombia|latam|emea|singapore|japan|south korea|berlin|munich|münchen|hamburg|frankfurt|stuttgart|cologne|köln|düsseldorf|leipzig|dresden|zurich|zürich|geneva|vienna|wien|dublin|stockholm|oslo|copenhagen|helsinki|prague|warsaw|lisbon|madrid|barcelona|milan|rome|brussels|amsterdam|rotterdam|london|manchester|new york|san francisco|austin|seattle|boston|chicago|los angeles|miami|denver|atlanta|dallas|toronto|vancouver|montreal|paris|lyon|sydney|melbourne|tokyo|seoul)\b",
+        r"\b(united states|usa|us only|u\.s\.|canada|united kingdom|uk only|germany|deutschland|france|netherlands|spain|poland|australia|austria|switzerland|ireland|sweden|norway|denmark|finland|italy|belgium|czech|portugal|israel|senegal|philippines|ukraine|serbia|north macedonia|myanmar|burma|nigeria|kenya|egypt|brazil|mexico|argentina|colombia|latam|emea|singapore|japan|south korea|berlin|munich|münchen|hamburg|frankfurt|stuttgart|cologne|köln|düsseldorf|leipzig|dresden|zurich|zürich|geneva|vienna|wien|dublin|stockholm|oslo|copenhagen|helsinki|prague|warsaw|lisbon|madrid|barcelona|milan|rome|brussels|amsterdam|rotterdam|london|manchester|new york|san francisco|austin|seattle|boston|chicago|los angeles|miami|denver|atlanta|dallas|toronto|vancouver|montreal|paris|lyon|sydney|melbourne|tokyo|seoul|washington)\b",
         loc_low,
     )
+    if not non_india_lock and re.search(r"\bremote\s*[\(\-–,/]\s*(?:us|u\.s\.|uk|eu|ca|de|au)\b", loc_low):
+        non_india_lock = re.search(r"\b(us|u\.s\.|uk|eu|ca|de|au)\b", loc_low)
     if non_india_lock and not is_visa:
         if is_remote:
-            return TAG_REGION_LOCKED, f"Remote listing tied to {non_india_lock.group(0).title()}"
+            return TAG_REGION_LOCKED, f"Remote listing tied to {non_india_lock.group(0).upper() if len(non_india_lock.group(0)) <= 3 else non_india_lock.group(0).title()}"
         return TAG_REGION_LOCKED, f"On-site/region role in {non_india_lock.group(0).title()}"
 
     # If explicitly region-locked elsewhere without visa sponsorship
@@ -391,9 +424,17 @@ def classify_location_eligibility(
     if is_worldwide and (is_remote or "worldwide" in loc_low or "anywhere" in loc_low):
         return TAG_WORLDWIDE_REMOTE, "Worldwide remote (work from India)"
 
-    # Visa sponsorship / relocation bonus tier
+    # Visa sponsorship requires an explicit sentence in the JD (or visa_flag from API)
     if is_visa:
-        return TAG_VISA_SPONSORSHIP, "Mentions visa sponsorship or relocation support"
+        visa_sent = ""
+        for vp in VISA_PATTERNS:
+            visa_sent = find_evidence_sentence(f"{title}\n{description}", vp)
+            if visa_sent:
+                break
+        if visa_sent:
+            return TAG_VISA_SPONSORSHIP, f"Visa sponsorship: \"{visa_sent}\""
+        if visa_flag:
+            return TAG_VISA_SPONSORSHIP, "Source marked visa_sponsorship=true"
 
     # Catch board footer cues (e.g., "Find Jobs in Germany on Arbeitnow") when not India/worldwide remote
     if re.search(r"\bfind\s+jobs\s+in\s+(?:germany|uk|united\s+kingdom|us|usa|canada|europe|france|netherlands)\b", combined):
@@ -457,6 +498,19 @@ def compute_verdict(
             "verdict": "check",
             "verdict_label": "Check",
             "verdict_reason": str(job.get("eligibility_reason") or "Verify location/eligibility manually"),
+        }
+    desc_low = str(job.get("description") or "").lower()
+    if MIXED_FRESHER_EXP_RE.search(desc_low):
+        return {
+            "verdict": "check",
+            "verdict_label": "Check",
+            "verdict_reason": "Mixed seniority: lists multi-year experience AND 'fresher can apply' — verify fit",
+        }
+    if job.get("years_required") is None and EXTENSIVE_EXP_RE.search(desc_low):
+        return {
+            "verdict": "check",
+            "verdict_label": "Check",
+            "verdict_reason": "JD asks for 'extensive experience' without specifying years — verify level",
         }
     score = float(job.get("match_score") or 0.0)
     if score < 45.0:
@@ -539,6 +593,24 @@ def evaluate_eligibility(
             "is_eligible": False,
             "evidence": evidence,
         }
+
+    # Require Master's degree check (Blocked unless user's education includes a Master's)
+    user_degree = str(preferences.get("degree") or "").lower()
+    has_masters = bool(re.search(r"\b(?:master|m\.?tech|m\.?s\.?|m\.?sc|mba|phd)\b", user_degree))
+    if not has_masters:
+        for pat in MASTERS_REQUIRED_PATTERNS:
+            m = re.search(pat, combined_low)
+            if m:
+                sent = find_evidence_sentence(combined_str, pat) or m.group(0)
+                evidence.append({"rule": "degree", "status": "reject", "sentence": sent})
+                return {
+                    "eligibility_tag": TAG_DEGREE_LOCKED,
+                    "eligibility_reason": "Requires a Master's / PhD degree",
+                    "seniority_tag": seniority_tag,
+                    "years_required": years_required,
+                    "is_eligible": False,
+                    "evidence": evidence,
+                }
 
     # Language eligibility check (skip non-English postings or required unsupported languages)
     spoken = preferences.get("spoken_languages") or ["English", "Telugu", "Hindi"]

@@ -573,7 +573,9 @@ async function loadTailorDraft() {
     const d = res.draft;
     document.getElementById("studio-headline").value = d.headline || "";
     document.getElementById("studio-summary").value = d.summary || "";
-    badge.textContent = d.summary_used_ollama ? "Drafted by local Ollama (review before export)" : "Deterministic draft";
+    badge.textContent = d.summary_used_ollama
+      ? "⚠ AI-generated (unverified — check every claim against your profile)"
+      : "Deterministic summary (verified facts only)";
     renderStudioChecklist("studio-exp-list", res.options.experience, d.selected_experience, "studio-exp-check");
     renderStudioChecklist("studio-proj-list", res.options.projects, d.selected_projects, "studio-proj-check");
     renderStudioChecklist("studio-cert-list", res.options.certifications, d.selected_certifications, "studio-cert-check");
@@ -640,8 +642,8 @@ async function generatePack() {
     document.getElementById("tailor-pdf-link").href = res.download_url;
     document.getElementById("tailor-cover-note").value = res.cover_note;
     const badge = document.getElementById("tailor-engine-badge");
-    badge.textContent = res.used_ollama ? "PDF + Ollama cover note ready" : "PDF + cover note ready";
-    badge.className = res.used_ollama ? "badge badge-good" : "badge badge-info";
+    badge.textContent = res.used_ollama ? "PDF + AI note (unverified — review before sending)" : "PDF + deterministic cover note ready";
+    badge.className = res.used_ollama ? "badge badge-warn" : "badge badge-good";
     document.getElementById("tailor-result").classList.remove("hidden");
     if (res.saved_to_profile && res.saved_to_profile.length) {
       await loadProfile();

@@ -650,6 +650,86 @@ def test_eight_fixes_regressions():
     assert "desktop support" in reason.lower()
 
 
+def test_final_six_audit_fixes():
+    from app.eligibility import (
+        TAG_CLEARANCE_LOCKED,
+        TAG_DEGREE_LOCKED,
+        TAG_LANGUAGE_MISMATCH,
+        TAG_OFF_TARGET,
+        TAG_REGION_LOCKED,
+        TAG_VISA_SPONSORSHIP,
+        compute_verdict,
+    )
+    from app.main import TailorDraftRequest, TailorRequest
+    from app.sources.ats import DEFAULT_ASHBY_BOARDS, DEFAULT_GREENHOUSE_BOARDS, DEFAULT_LEVER_BOARDS
+
+    # 1. Mixed "5+ Years of Experience (Fresher Can Also Apply)" -> verdict Check (not Apply)
+    mixed_job = {
+        "title": "AI/ML Developer",
+        "location": "JH, India",
+        "description": "5+ Years of Experience (Fresher Can Also Apply). Python and ML.",
+        "is_eligible": True,
+        "eligibility_tag": "india_location",
+        "match_score": 57.0,
+    }
+    v_mixed = compute_verdict(mixed_job)
+    assert v_mixed["verdict"] == "check"
+    assert "fresher" in v_mixed["verdict_reason"].lower()
+
+    # 2. Block US-only remote, Poly clearance, Marketing Intern, and Burmese Language Project Contributor
+    r_us = evaluate_eligibility({"title": "Research Engineer", "location": "Remote (US)", "description": "Python", "remote_flag": True}, _prefs())
+    assert r_us["eligibility_tag"] == TAG_REGION_LOCKED
+    assert r_us["is_eligible"] is False
+
+    r_poly = evaluate_eligibility({"title": "Deployment Strategist", "location": "Washington, D.C.", "description": "Active Full Scope Poly Level clearance required."}, _prefs())
+    assert r_poly["eligibility_tag"] == TAG_CLEARANCE_LOCKED
+    assert r_poly["is_eligible"] is False
+
+    r_mkt = evaluate_eligibility({"title": "Marketing Intern", "location": "India", "description": "Social media."}, _prefs())
+    assert r_mkt["eligibility_tag"] == TAG_OFF_TARGET
+    assert r_mkt["is_eligible"] is False
+
+    r_bur = evaluate_eligibility({"title": "Burmese Language Project Contributor", "location": "Myanmar", "description": "Translation."}, _prefs())
+    assert r_bur["eligibility_tag"] in (TAG_LANGUAGE_MISMATCH, TAG_REGION_LOCKED)
+    assert r_bur["is_eligible"] is False
+
+    # 3. Require Master's = Blocked; "Extensive experience" with no years = Check
+    r_ms = evaluate_eligibility({"title": "Data Scientist", "location": "HR, India", "description": "Academic Qualification: Master's from a top institute."}, _prefs())
+    assert r_ms["eligibility_tag"] == TAG_DEGREE_LOCKED
+    assert r_ms["is_eligible"] is False
+
+    v_ext = compute_verdict({
+        "title": "Alliances Field Engineer",
+        "location": "Home based - Worldwide",
+        "description": "Extensive experience with Linux and Kubernetes.",
+        "is_eligible": True,
+        "eligibility_tag": "worldwide_remote",
+        "years_required": None,
+        "match_score": 61.0,
+    })
+    assert v_ext["verdict"] == "check"
+    assert "extensive experience" in v_ext["verdict_reason"].lower()
+
+    # 4. Visa sponsorship returns explicit sentence as evidence
+    r_visa = evaluate_eligibility(
+        {"title": "Backend Engineer", "location": "London", "description": "We provide full visa sponsorship for international engineers."},
+        _prefs(),
+    )
+    assert r_visa["eligibility_tag"] == TAG_VISA_SPONSORSHIP
+    assert "visa sponsorship" in r_visa["eligibility_reason"].lower()
+
+    # 5. Ollama summaries opt-in only (False by default)
+    assert TailorDraftRequest().use_ollama is False
+    assert TailorRequest().use_ollama is False
+
+    # 6. Confirmed 404 ATS boards removed
+    for dead_gh in ("automattic", "postman", "browserstack", "razorpay", "atlassian", "grafana", "hashicorp"):
+        assert dead_gh not in DEFAULT_GREENHOUSE_BOARDS
+    for dead_lv in ("netflix", "slice", "drata", "linear"):
+        assert dead_lv not in DEFAULT_LEVER_BOARDS
+    assert "retool" not in DEFAULT_ASHBY_BOARDS
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

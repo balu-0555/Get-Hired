@@ -7,47 +7,35 @@ import httpx
 
 from app.sources.base import normalize_posting, query_matches_text
 
-# Curated public Greenhouse boards known to hire globally/remote or in India.
+# Curated public Greenhouse boards (confirmed 404 slugs removed)
 DEFAULT_GREENHOUSE_BOARDS = [
     "gitlab",
     "canonical",
-    "automattic",
-    "postman",
-    "browserstack",
-    "razorpay",
-    "atlassian",
     "databricks",
     "elastic",
     "twilio",
     "mongodb",
     "cloudflare",
-    "grafana",
     "datadog",
     "stripe",
-    "hashicorp",
 ]
 
-# Curated public Lever career boards (free JSON API, zero key required)
+# Curated public Lever career boards (confirmed 404 slugs removed)
 DEFAULT_LEVER_BOARDS = [
-    "netflix",
     "spotify",
     "palantir",
     "meesho",
     "cred",
     "zeta",
-    "slice",
     "hevodata",
-    "drata",
-    "linear",
 ]
 
-# Curated public Ashby career boards (free JSON API, zero key required)
+# Curated public Ashby career boards (confirmed 404 slugs removed)
 DEFAULT_ASHBY_BOARDS = [
     "ramp",
     "notion",
     "linear",
     "supabase",
-    "retool",
     "render",
     "vercel",
     "langchain",
@@ -71,7 +59,9 @@ async def _fetch_all_boards(
             try:
                 return await worker(board)
             except Exception as exc:
-                errors.append(f"{board}: {type(exc).__name__}")
+                msg = str(exc).strip()
+                detail = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+                errors.append(f"{board}: {detail}")
                 return []
 
     results = await asyncio.gather(*(_run(b) for b in boards))
