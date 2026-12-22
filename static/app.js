@@ -264,23 +264,54 @@ async function saveProfile() {
   }
 }
 
+function formatPayOnce(salary, comp) {
+  const raw = String(salary || "").trim();
+  const fallback = String(comp || "").trim();
+  if (raw) {
+    // Collapse "INR 12000.0-12000.0" -> "₹12,000" (and tidy ranges)
+    const m = raw.match(/^(INR|₹|Rs\.?)\s*([\d,.]+)\s*[-–]\s*([\d,.]+)$/i);
+    if (m) {
+      const a = Math.round(parseFloat(m[2].replace(/,/g, "")));
+      const b = Math.round(parseFloat(m[3].replace(/,/g, "")));
+      const sym = "₹";
+      if (!Number.isNaN(a) && !Number.isNaN(b)) {
+        const suffix = (a <= 100000 && /per\s+month|\/mo|p\.?m/i.test(fallback)) ? "/mo" : "";
+        return a === b
+          ? `${sym}${a.toLocaleString("en-IN")}${suffix}`
+          : `${sym}${a.toLocaleString("en-IN")}–${sym}${b.toLocaleString("en-IN")}${suffix}`;
+      }
+    }
+    return raw;
+  }
+  return fallback;
+}
+
+function formatSkillScore(job) {
+  const matched = (job.matched_skills || []).length;
+  const total = matched + (job.missing_skills || []).length;
+  if (total === 0) return "No skills";
+  if (total <= 5) return `${matched} of ${total} listed`;
+  return `${Math.round(job.match_score)}%`;
+}
+
 function renderJobRow(job) {
   const v = verdictOf(job);
   const scoreClass = job.match_score >= 65 ? "score-high" : job.match_score < 40 ? "score-low" : "";
   const selected = state.selectedJobId === job.id ? "selected" : "";
   const fm = job.fresher_meta || {};
+  const payText = formatPayOnce(job.salary, fm.compensation);
   const scam = fm.scam_flags && fm.scam_flags.length ? `<span class="badge badge-bad">⚠ Scam</span>` : "";
   return `
     <div class="job-row ${selected}" onclick="selectJob(${job.id})">
       <div class="row-between gap-xs">
         <div class="job-row-title">${esc(job.title)}</div>
-        <span class="score-pill ${scoreClass}">${Math.round(job.match_score)}%</span>
+        <span class="score-pill ${scoreClass}">${esc(formatSkillScore(job))}</span>
       </div>
       <div class="job-row-meta">${esc(job.company)} • ${esc(job.location || "Remote")}</div>
       <div class="badges">
         <span class="badge ${v.cls}">${v.label}</span>
         <span class="badge badge-muted">${esc(job.seniority_tag)}</span>
-        ${fm.compensation ? `<span class="badge badge-good">${esc(fm.compensation)}</span>` : ""}
+        ${payText ? `<span class="badge badge-good">${esc(payText)}</span>` : ""}
         ${scam}
       </div>
     </div>
@@ -308,10 +339,11 @@ async function selectJob(jobId, openMobile = true) {
   const [eligLabel, eligClass] = ELIG_BADGE_MAP[job.eligibility_tag] || ["Unclear", "badge-muted"];
   const fm = data.fresher_meta || {};
   const metaBadges = [];
+  const payText = formatPayOnce(job.salary, fm.compensation);
+  if (payText) metaBadges.push(`<span class="badge badge-good">${esc(payText)}</span>`);
   if (fm.passout_years && fm.passout_years.length) metaBadges.push(`<span class="badge badge-info">Batch: ${esc(fm.passout_years.join("/"))}</span>`);
   if (fm.cgpa_cutoff) metaBadges.push(`<span class="badge badge-muted">${esc(fm.cgpa_cutoff)}</span>`);
   if (fm.backlogs) metaBadges.push(`<span class="badge badge-muted">${esc(fm.backlogs)}</span>`);
-  if (fm.compensation) metaBadges.push(`<span class="badge badge-good">${esc(fm.compensation)}</span>`);
   if (fm.service_bond) metaBadges.push(`<span class="badge badge-warn" title="${esc(fm.service_bond)}">Bond: ${esc(fm.service_bond)}</span>`);
   if (fm.scam_flags && fm.scam_flags.length) {
     metaBadges.push(`<span class="badge badge-bad">⚠ Scam Warning: ${esc(fm.scam_flags.map((f) => f.flag).join(", "))}</span>`);
@@ -339,7 +371,7 @@ async function selectJob(jobId, openMobile = true) {
         <h3>${esc(job.title)}</h3>
         <div class="muted small">${esc(job.company)} • ${esc(job.location || "Remote")} • ${esc(job.source)}</div>
       </div>
-      <span class="score-pill ${job.match_score >= 65 ? "score-high" : ""}">${Math.round(job.match_score)}%</span>
+      <span class="score-pill ${job.match_score >= 65 ? "score-high" : ""}">${esc(formatSkillScore(job))}</span>
     </div>
 
     <div class="badges mt-xs">
@@ -347,8 +379,7 @@ async function selectJob(jobId, openMobile = true) {
       <span class="badge ${eligClass}">${eligLabel}</span>
       <span class="badge badge-muted">${esc(job.best_track_name || "General")}</span>
       <span class="badge badge-muted">${esc(job.seniority_tag)}${job.years_required !== null ? ` (${job.years_required}+ yrs)` : ""}</span>
-      <span class="badge badge-info">${matched.length}/${matched.length + missing.length} skills</span>
-      ${job.salary ? `<span class="badge badge-good">${esc(job.salary)}</span>` : ""}
+      <span class="badge badge-info">${matched.length} of ${matched.length + missing.length} listed</span>
       ${metaBadges.join("")}
     </div>
 
@@ -515,10 +546,15 @@ async function deleteJob(jobId) {
   await loadJobs();
 }
 
-function openManualModal() { document.getElementById("manual-modal").classList.remove("hidden"); }
+function openManualModal() {
+  document.getElementById("m-error").textContent = "";
+  document.getElementById("manual-modal").classList.remove("hidden");
+}
 function closeManualModal() { document.getElementById("manual-modal").classList.add("hidden"); }
 
 async function submitManualJob() {
+  const errEl = document.getElementById("m-error");
+  errEl.textContent = "";
   const payload = {
     title: document.getElementById("m-title").value.trim(),
     company: document.getElementById("m-company").value.trim(),
@@ -528,12 +564,31 @@ async function submitManualJob() {
     remote_flag: document.getElementById("m-remote").checked,
     visa_flag: document.getElementById("m-visa").checked,
   };
-  if (!payload.title || !payload.company) return;
-  await api("/api/jobs/manual", { method: "POST", body: JSON.stringify(payload) });
-  closeManualModal();
-  ["m-title", "m-company", "m-url", "m-desc"].forEach((id) => (document.getElementById(id).value = ""));
-  await loadStats();
-  await loadJobs();
+  if (!payload.title || !payload.company) {
+    errEl.textContent = "Please enter both Job Title and Company Name.";
+    return;
+  }
+  const btn = document.getElementById("btn-submit-manual");
+  btn.disabled = true;
+  try {
+    const saved = await api("/api/jobs/manual", { method: "POST", body: JSON.stringify(payload) });
+    closeManualModal();
+    ["m-title", "m-company", "m-url", "m-desc"].forEach((id) => (document.getElementById(id).value = ""));
+    // Always switch to "All" so the newly saved job is visible & open even if it is Check or Blocked.
+    state.verdictFilter = "all";
+    document.querySelectorAll(".pill").forEach((p) => {
+      p.classList.toggle("active", p.dataset.verdict === "all");
+    });
+    await loadStats();
+    await loadJobs();
+    if (saved && saved.id) {
+      await selectJob(saved.id, true);
+    }
+  } catch (e) {
+    errEl.textContent = `Save failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function renderStudioChecklist(containerId, items, selectedIndices, clsName) {
@@ -544,8 +599,9 @@ function renderStudioChecklist(containerId, items, selectedIndices, clsName) {
     return;
   }
   wrap.innerHTML = items.map(
-    (item) => `<label class="check chip chip-match" style="cursor:pointer;">
-      <input type="checkbox" class="${clsName}" value="${item.index}" ${selectedSet.has(item.index) ? "checked" : ""} /> ${esc(item.label)}
+    (item) => `<label class="check chip chip-match" style="cursor:pointer; flex-direction:column; align-items:flex-start; gap:2px;">
+      <span><input type="checkbox" class="${clsName}" value="${item.index}" ${selectedSet.has(item.index) ? "checked" : ""} /> ${esc(item.label)}</span>
+      ${item.reason ? `<span class="muted" style="font-size:10.5px;">Why: ${esc(item.reason)}</span>` : ""}
     </label>`
   ).join("");
 }
@@ -589,7 +645,7 @@ async function openTailorModal(jobId) {
   const data = await api(`/api/jobs/${jobId}`);
   state.activeTailorJob = data.job;
   document.getElementById("tailor-title").textContent = `Resume Studio: ${data.job.title}`;
-  document.getElementById("tailor-subtitle").textContent = `${data.job.company} • ${Math.round(data.job.match_score)}% match`;
+  document.getElementById("tailor-subtitle").textContent = `${data.job.company} • ${formatSkillScore(data.job)}`;
   const trackSel = document.getElementById("tailor-track");
   if (data.job.best_track_id) trackSel.value = data.job.best_track_id;
   document.getElementById("studio-fit-breakdown").innerHTML = renderRequirementsBreakdown(data.requirements);

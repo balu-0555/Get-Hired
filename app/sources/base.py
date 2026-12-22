@@ -25,12 +25,28 @@ def query_matches_text(query: str, text: str) -> bool:
 def strip_html(text: str) -> str:
     if not text:
         return ""
-    # Unescape first so HTML-encoded tags (e.g. &lt;p&gt;) are properly stripped too.
+    # Unescape first so HTML-encoded tags (e.g. &lt;p&gt;) are handled properly.
     cleaned = unescape(text)
-    cleaned = TAG_RE.sub(" ", cleaned)
     cleaned = unescape(cleaned)
-    cleaned = TAG_RE.sub(" ", cleaned)
-    return WS_RE.sub(" ", cleaned).strip()
+    # Convert HTML structure to plain-text line breaks & bullets BEFORE stripping tags.
+    cleaned = re.sub(r"<\s*br\s*/?\s*>", "\n", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<\s*li\b[^>]*>", "\n• ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<\s*/\s*(?:p|div|li|h[1-6]|tr|ul|ol|section|article)\s*>", "\n", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<\s*h[1-6]\b[^>]*>", "\n\n", cleaned, flags=re.IGNORECASE)
+    cleaned = TAG_RE.sub("", cleaned)
+    # Collapse horizontal whitespace inside each line while keeping meaningful newlines.
+    lines = [re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in cleaned.split("\n")]
+    out_lines: list[str] = []
+    prev_blank = False
+    for ln in lines:
+        if not ln:
+            if not prev_blank and out_lines:
+                out_lines.append("")
+            prev_blank = True
+        else:
+            out_lines.append(ln)
+            prev_blank = False
+    return "\n".join(out_lines).strip()
 
 
 def make_external_id(source: str, unique_key: str) -> str:

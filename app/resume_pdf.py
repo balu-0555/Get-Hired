@@ -145,24 +145,36 @@ def build_default_skill_lines(
     return lines
 
 
-def _rank_items(items: list[dict[str, Any]], track_id: str, matched_low: set[str], jd_text: str) -> list[dict[str, Any]]:
-    """Rank projects/experience by track match + tech overlap + title/JD keyword overlap."""
+def _score_and_explain_item(item: dict[str, Any], track_id: str, matched_low: set[str], jd_text: str) -> tuple[tuple[int, int, int], str]:
     jd_words = set(re.findall(r"[a-z0-9+#]{3,}", (jd_text or "").lower()))
     generic = {"sql", "git", "github", "python", "linux", "windows", "html", "css"}
 
-    scored: list[tuple[tuple[int, int, int], dict[str, Any]]] = []
-    for item in items:
-        tracks = item.get("tracks") or []
-        in_track = 1 if (not tracks or (track_id and track_id in tracks)) else 0
-        tech_low = {str(t).lower() for t in item.get("tech", [])}
-        specific_overlap = len((tech_low & matched_low) - generic)
-        all_overlap = len(tech_low & matched_low)
-        name_words = set(re.findall(r"[a-z0-9]{4,}", f"{item.get('name', '')} {item.get('role', '')}".lower()))
-        title_overlap = len(name_words & jd_words)
-        scored.append(((in_track, specific_overlap * 2 + title_overlap, all_overlap), item))
+    tracks = item.get("tracks") or []
+    in_track = 1 if (not tracks or (track_id and track_id in tracks)) else 0
+    tech_list = [str(t) for t in item.get("tech", [])]
+    matched_tech = [t for t in tech_list if t.lower() in matched_low]
+    specific_overlap = len([t for t in matched_tech if t.lower() not in generic])
+    name_words = set(re.findall(r"[a-z0-9]{4,}", f"{item.get('name', '')} {item.get('role', '')}".lower()))
+    jd_title_hits = sorted(name_words & jd_words)
 
+    parts: list[str] = []
+    if track_id and track_id in tracks:
+        parts.append(f"track: {track_id}")
+    if matched_tech:
+        parts.append(f"skills: {', '.join(matched_tech[:4])}")
+    if jd_title_hits:
+        parts.append(f"JD keywords: {', '.join(jd_title_hits[:3])}")
+    reason = " • ".join(parts) if parts else "no direct JD overlap"
+    return (in_track, specific_overlap * 2 + len(jd_title_hits), len(matched_tech)), reason
+
+
+def _rank_items_with_reasons(items: list[dict[str, Any]], track_id: str, matched_low: set[str], jd_text: str) -> list[tuple[int, str]]:
+    scored = []
+    for idx, item in enumerate(items):
+        score, reason = _score_and_explain_item(item, track_id, matched_low, jd_text)
+        scored.append((score, idx, reason))
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [item for _, item in scored]
+    return [(idx, reason) for _, idx, reason in scored]
 
 
 def _select_cert_indices(profile: dict[str, Any], track_id: str, limit: int = 3) -> list[int]:
@@ -183,7 +195,7 @@ def build_tailoring_draft(
     track_id: str = "",
     extra_skills: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Build an editable tailoring plan for the Interactive Resume Studio."""
+    """Build an editable tailoring plan for the Interactive Resume Studio with selection reasons."""
     effective_track_id = track_id or job.get("best_track_id", "")
     track = _pick_track(profile, effective_track_id)
     matched = job.get("matched_skills") or []
@@ -195,20 +207,20 @@ def build_tailoring_draft(
     headline = clean_job_headline(job.get("title", ""))
     summary = str(track.get("summary_angle") or (profile.get("identity") or {}).get("summary") or "").strip()
 
-    # Map ranked items back to original indices in profile
     exp_list = profile.get("experience") or []
-    ranked_exp = _rank_items(exp_list, effective_track_id, matched_low, jd_text)
+    ranked_exp = _rank_items_with_reasons(exp_list, effective_track_id, matched_low, jd_text)
+    exp_reasons = {idx: r for idx, r in ranked_exp}
     selected_exp_indices = [
-        exp_list.index(item)
-        for item in ranked_exp[:2]
-        if (not item.get("tracks") or effective_track_id in item.get("tracks", []))
+        idx for idx, _r in ranked_exp[:2]
+        if (not exp_list[idx].get("tracks") or effective_track_id in exp_list[idx].get("tracks", []))
     ]
-    if not selected_exp_indices and exp_list:
-        selected_exp_indices = [exp_list.index(ranked_exp[0])]
+    if not selected_exp_indices and ranked_exp:
+        selected_exp_indices = [ranked_exp[0][0]]
 
     proj_list = profile.get("projects") or []
-    ranked_proj = _rank_items(proj_list, effective_track_id, matched_low, jd_text)
-    selected_proj_indices = [proj_list.index(item) for item in ranked_proj[:3]]
+    ranked_proj = _rank_items_with_reasons(proj_list, effective_track_id, matched_low, jd_text)
+    proj_reasons = {idx: r for idx, r in ranked_proj}
+    selected_proj_indices = [idx for idx, _r in ranked_proj[:3]]
 
     selected_cert_indices = _select_cert_indices(profile, effective_track_id, limit=3)
     skill_lines = build_default_skill_lines(profile, matched, track, extra_skills=extra_skills)
@@ -221,6 +233,8 @@ def build_tailoring_draft(
         "selected_experience": selected_exp_indices,
         "selected_projects": selected_proj_indices,
         "selected_certifications": selected_cert_indices,
+        "experience_reasons": exp_reasons,
+        "project_reasons": proj_reasons,
     }
 
 

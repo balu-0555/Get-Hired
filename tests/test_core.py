@@ -730,6 +730,58 @@ def test_final_six_audit_fixes():
     assert "retool" not in DEFAULT_ASHBY_BOARDS
 
 
+def test_studio_summary_reasons_html_and_sparse_score():
+    import asyncio
+    from app.ollama_client import generate_tailored_summary, verify_summary_facts
+    from app.resume_pdf import build_tailoring_draft
+    from app.sources.base import strip_html
+
+    prof = _fixture_profile()
+
+    # 1. Summary must reject implying work at target company
+    ok, reason = verify_summary_facts("Built APIs during my time at AcmeCorp.", prof, company="AcmeCorp")
+    assert ok is False
+    assert "acmecorp" in reason.lower()
+
+    # Deterministic summary mentions ONLY selected experience/projects for that PDF
+    s_no_exp, used_ai = asyncio.run(
+        generate_tailored_summary(
+            {"title": "QA Intern", "company": "AcmeCorp", "matched_skills": ["Playwright"]},
+            prof,
+            use_ollama=False,
+            selected_experience=[],
+            selected_projects=prof["projects"],
+        )
+    )
+    assert used_ai is False
+    assert "DemoCorp" not in s_no_exp
+    assert "Test Suite" in s_no_exp
+
+    # 2. Tailoring draft returns explicit selection reasons
+    draft = build_tailoring_draft(
+        {"title": "QA Intern", "description": "Playwright TypeScript Pytest", "matched_skills": ["Playwright", "TypeScript"]},
+        prof,
+        track_id="qa",
+    )
+    assert 0 in draft["experience_reasons"] and draft["experience_reasons"][0]
+    assert 0 in draft["project_reasons"] and "Playwright" in draft["project_reasons"][0]
+
+    # 3. HTML stripping preserves line breaks & bullets with zero raw HTML
+    cleaned = strip_html("<h2>Role</h2><p>First line.<br>Second line.</p><ul><li>Bullet A</li><li>Bullet B</li></ul><script>alert(1)</script>")
+    assert "<" not in cleaned and ">" not in cleaned
+    assert "\n" in cleaned
+    assert "• Bullet A" in cleaned
+    assert "• Bullet B" in cleaned
+
+    # 4. Sparse 4-skill JD stays well below 100%
+    m_sparse = match_job_to_profile(
+        {"title": "Python Developer", "description": "Python, TypeScript, JavaScript, SQL."},
+        prof,
+    )
+    assert len(m_sparse["matched_skills"]) == 4
+    assert m_sparse["match_score"] < 100.0
+
+
 def test_prefill_helpers():
     import asyncio
     import pytest

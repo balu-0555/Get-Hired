@@ -443,23 +443,37 @@ async def api_tailor_draft(job_id: int, req: TailorDraftRequest) -> dict[str, An
         job = row_to_job(row)
 
     draft = build_tailoring_draft(job, profile, track_id=req.track_id, extra_skills=req.extra_skills)
+    exp_list = profile.get("experience") or []
+    proj_list = profile.get("projects") or []
+    chosen_exp = [exp_list[i] for i in draft["selected_experience"] if 0 <= i < len(exp_list)]
+    chosen_proj = [proj_list[i] for i in draft["selected_projects"] if 0 <= i < len(proj_list)]
     summary, used_ollama = await generate_tailored_summary(
         job,
         profile,
         headline=draft["headline"],
         extra_skills=req.extra_skills,
         use_ollama=req.use_ollama,
+        selected_experience=chosen_exp,
+        selected_projects=chosen_proj,
     )
     draft["summary"] = summary
     draft["summary_used_ollama"] = used_ollama
 
     exp_options = [
-        {"index": i, "label": f"{e.get('role', '')} — {e.get('company', '')} ({e.get('duration', '')})"}
-        for i, e in enumerate(profile.get("experience") or [])
+        {
+            "index": i,
+            "label": f"{e.get('role', '')} — {e.get('company', '')} ({e.get('duration', '')})",
+            "reason": draft.get("experience_reasons", {}).get(i, ""),
+        }
+        for i, e in enumerate(exp_list)
     ]
     proj_options = [
-        {"index": i, "label": f"{p.get('name', '')}"}
-        for i, p in enumerate(profile.get("projects") or [])
+        {
+            "index": i,
+            "label": f"{p.get('name', '')}",
+            "reason": draft.get("project_reasons", {}).get(i, ""),
+        }
+        for i, p in enumerate(proj_list)
     ]
     cert_options = [
         {"index": i, "label": str(c.get("name", "")) if isinstance(c, dict) else str(c)}

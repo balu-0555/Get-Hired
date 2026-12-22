@@ -330,19 +330,20 @@ def match_job_to_profile(job: dict[str, Any], profile: dict[str, Any]) -> dict[s
             best_track_id = t_id
             best_track_name = t_name
 
-    # Deterministic skill coverage score (0–100) — strict & honest, like dossier / Resume-Matcher
+    # Deterministic skill coverage score (0–100) — conservative on sparse JDs so 4/4 never screams 100%!
     total_jd = len(matched) + len(missing)
     if total_jd > 0:
         skill_ratio = len(matched) / total_jd
         track_bonus = 10 if best_track_score >= 2.5 else 0
         raw_score = skill_ratio * 90 + track_bonus
-        # Penalize roles where very few of your skills matched
         if len(matched) <= 2:
             raw_score = min(raw_score, 45.0)
         elif total_jd <= 2:
             raw_score = min(raw_score, 58.0)
         elif total_jd <= 4:
             raw_score = min(raw_score, 78.0)
+        elif total_jd <= 5:
+            raw_score = min(raw_score, 88.0)
         if len(missing) > len(matched):
             raw_score = min(raw_score, 59.0)
         match_score = round(raw_score, 1)

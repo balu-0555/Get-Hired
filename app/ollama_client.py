@@ -22,13 +22,26 @@ _CLAIM_STOP_PHRASES = [
 ]
 
 
-def verify_summary_facts(summary: str, profile: dict[str, Any]) -> tuple[bool, str]:
-    """Reject LLM summaries that claim tasks/roles/skills not backed by the verified profile."""
+def verify_summary_facts(
+    summary: str,
+    profile: dict[str, Any],
+    company: str = "",
+) -> tuple[bool, str]:
+    """Reject LLM summaries that claim tasks/roles/skills not backed by the verified profile
+    or imply the candidate already worked at the target company.
+    """
     s_low = (summary or "").lower()
     if not s_low.strip():
         return False, "empty summary"
 
     profile_blob = str(profile).lower()
+
+    # Never imply the candidate already worked at the target company
+    comp_low = (company or "").strip().lower()
+    if comp_low and len(comp_low) >= 3 and comp_low not in profile_blob:
+        if re.search(rf"\b(?:at|with|for|from)\s+{re.escape(comp_low)}\b", s_low):
+            if not re.search(rf"\b(?:targeting|applying|seeking|interested\s+in|join|joining)\b.{{0,45}}\b{re.escape(comp_low)}\b", s_low):
+                return False, f"implies past experience at target company '{company}'"
 
     # Check common invented task claims (e.g., "including desktop support tasks")
     for phrase in _CLAIM_STOP_PHRASES:
@@ -74,11 +87,14 @@ async def generate_tailored_summary(
     profile: dict[str, Any],
     headline: str = "",
     extra_skills: list[str] | None = None,
-    use_ollama: bool = True,
+    use_ollama: bool = False,
     model: str = "",
+    selected_experience: list[dict[str, Any]] | None = None,
+    selected_projects: list[dict[str, Any]] | None = None,
 ) -> tuple[str, bool]:
-    """Generate a concise 2-sentence job-specific resume summary strictly from verified facts."""
-    identity = profile.get("identity") or {}
+    """Generate a concise 2-sentence job-specific resume summary strictly from verified facts.
+    Deterministic by default; mentions ONLY experience & projects appearing in that PDF.
+    """
     confirmed_extra = [str(s).strip() for s in (extra_skills or []) if str(s).strip()]
     matched = list(dict.fromkeys([*(job.get("matched_skills") or []), *confirmed_extra]))
     edu = (profile.get("education") or [{}])[0]
@@ -86,14 +102,19 @@ async def generate_tailored_summary(
     role_name = headline or job.get("title", "Software Engineer")
     skills_str = ", ".join(matched[:6]) if matched else ", ".join(flatten_skills(profile)[:6])
 
-    has_exp = bool(profile.get("experience"))
-    has_proj = bool(profile.get("projects"))
-    if has_exp and has_proj:
-        bg_clause = "Brings internship and project experience building, testing, and troubleshooting practical software systems."
-    elif has_exp:
-        bg_clause = "Brings hands-on internship experience building and troubleshooting practical software systems."
-    elif has_proj:
-        bg_clause = "Brings hands-on project experience building, testing, and troubleshooting practical software systems."
+    shown_exp = selected_experience if selected_experience is not None else (profile.get("experience") or [])
+    shown_proj = selected_projects if selected_projects is not None else (profile.get("projects") or [])
+
+    if shown_exp and shown_proj:
+        exp_names = ", ".join(f"{e.get('role', 'Intern')} at {e.get('company', '')}".strip() for e in shown_exp[:2])
+        proj_names = ", ".join(str(p.get("name", "")).split("–")[0].strip() for p in shown_proj[:2])
+        bg_clause = f"Includes experience ({exp_names}) and projects ({proj_names})."
+    elif shown_exp:
+        exp_names = ", ".join(f"{e.get('role', 'Intern')} at {e.get('company', '')}".strip() for e in shown_exp[:2])
+        bg_clause = f"Includes experience ({exp_names})."
+    elif shown_proj:
+        proj_names = ", ".join(str(p.get("name", "")).split("–")[0].strip() for p in shown_proj[:2])
+        bg_clause = f"Demonstrated through hands-on projects ({proj_names})."
     else:
         bg_clause = "Brings strong academic foundations and readiness to contribute and learn quickly."
 
@@ -134,7 +155,7 @@ async def generate_tailored_summary(
             resp.raise_for_status()
             text = (resp.json().get("response") or "").strip().strip('"')
             if text and len(text.split()) <= 65:
-                ok, _reason = verify_summary_facts(text, profile)
+                ok, _reason = verify_summary_facts(text, profile, company=str(job.get("company", "")))
                 if ok:
                     return text, True
                 return fallback, False
