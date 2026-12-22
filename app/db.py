@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     match_score REAL DEFAULT 0.0,
     matched_skills TEXT DEFAULT '[]',
     missing_skills TEXT DEFAULT '[]',
+    -- Persisted verdict & fresher analysis (computed once on save / rescore)
+    verdict TEXT DEFAULT '',
+    verdict_label TEXT DEFAULT '',
+    verdict_reason TEXT DEFAULT '',
+    fresher_meta_json TEXT DEFAULT '{}',
+    scam_flags_json TEXT DEFAULT '[]',
+    fresher_checklist_json TEXT DEFAULT '[]',
+    score_hash TEXT DEFAULT '',
     -- Application tracking
     status TEXT DEFAULT 'new',
     notes TEXT DEFAULT '',
@@ -80,9 +88,29 @@ def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+_MIGRATION_COLUMNS = [
+    ("verdict", "TEXT DEFAULT ''"),
+    ("verdict_label", "TEXT DEFAULT ''"),
+    ("verdict_reason", "TEXT DEFAULT ''"),
+    ("fresher_meta_json", "TEXT DEFAULT '{}'"),
+    ("scam_flags_json", "TEXT DEFAULT '[]'"),
+    ("fresher_checklist_json", "TEXT DEFAULT '[]'"),
+    ("score_hash", "TEXT DEFAULT ''"),
+]
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    for col, col_def in _MIGRATION_COLUMNS:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE jobs ADD COLUMN {col} {col_def}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_verdict ON jobs(verdict)")
+
+
 def init_db(db_path: Path | None = None) -> None:
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA)
+        _ensure_columns(conn)
 
 
 def row_to_job(row: sqlite3.Row) -> dict[str, Any]:
@@ -92,6 +120,19 @@ def row_to_job(row: sqlite3.Row) -> dict[str, Any]:
             data[field] = json.loads(data.get(field) or "[]")
         except (json.JSONDecodeError, TypeError):
             data[field] = []
+    for json_col, out_key, fallback in (
+        ("fresher_meta_json", "fresher_meta", {}),
+        ("scam_flags_json", "scam_flags", []),
+        ("fresher_checklist_json", "fresher_checklist", []),
+    ):
+        raw_val = data.get(json_col)
+        if raw_val:
+            try:
+                data[out_key] = json.loads(raw_val)
+            except (json.JSONDecodeError, TypeError):
+                data[out_key] = fallback
+        else:
+            data[out_key] = fallback
     data["remote_flag"] = bool(data.get("remote_flag"))
     data["visa_flag"] = bool(data.get("visa_flag"))
     data["is_eligible"] = bool(data.get("is_eligible"))
@@ -102,6 +143,26 @@ def _norm_key(text: str) -> str:
     return " ".join((text or "").lower().strip().split())
 
 
+_CITY_ALIASES = {
+    "bangalore": "bengaluru",
+    "gurgaon": "gurugram",
+    "trivandrum": "thiruvananthapuram",
+    "vizag": "visakhapatnam",
+    "mysore": "mysuru",
+    "new delhi": "delhi",
+}
+
+
+def extract_city_key(location: str) -> str:
+    """Extract normalized primary city key so the same role in different cities is NOT deduplicated."""
+    raw = _norm_key(location)
+    if not raw:
+        return ""
+    primary = raw.split(",")[0].strip()
+    primary = primary.replace("remote -", "").replace("remote,", "").strip() or primary
+    return _CITY_ALIASES.get(primary, primary)
+
+
 def upsert_job(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[int, bool]:
     now = utc_now()
     existing = conn.execute(
@@ -109,18 +170,31 @@ def upsert_job(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[int, bool
         (job["external_id"],),
     ).fetchone()
 
-    # Cross-portal deduplication (e.g. Indeed vs Glassdoor returning the exact same job)
+    # Cross-portal deduplication by company + title + city (keeps the same role in different cities!)
     if not existing:
         comp_key = _norm_key(job.get("company", ""))
         title_key = _norm_key(job.get("title", ""))
+        city_key = extract_city_key(job.get("location", ""))
         if comp_key and title_key and comp_key != "unknown":
-            existing = conn.execute(
-                "SELECT * FROM jobs WHERE LOWER(TRIM(company)) = ? AND LOWER(TRIM(title)) = ? LIMIT 1",
+            candidates = conn.execute(
+                "SELECT * FROM jobs WHERE LOWER(TRIM(company)) = ? AND LOWER(TRIM(title)) = ?",
                 (comp_key, title_key),
-            ).fetchone()
+            ).fetchall()
+            for cand in candidates:
+                cand_city = extract_city_key(cand["location"] or "")
+                if cand_city == city_key:
+                    existing = cand
+                    break
 
     matched_json = json.dumps(job.get("matched_skills", []))
     missing_json = json.dumps(job.get("missing_skills", []))
+    fm_json = json.dumps(job.get("fresher_meta") or {}, ensure_ascii=False)
+    scam_json = json.dumps(job.get("scam_flags") or (job.get("fresher_meta") or {}).get("scam_flags") or [], ensure_ascii=False)
+    checklist_json = json.dumps(job.get("fresher_checklist") or [], ensure_ascii=False)
+    verdict_val = str(job.get("verdict") or "")
+    verdict_label = str(job.get("verdict_label") or "")
+    verdict_reason = str(job.get("verdict_reason") or "")
+    score_hash = str(job.get("score_hash") or "")
 
     if existing:
         job_id = int(existing["id"])
@@ -150,7 +224,9 @@ def upsert_job(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[int, bool
                 eligibility_tag = ?, eligibility_reason = ?, seniority_tag = ?,
                 years_required = ?, is_eligible = ?, best_track_id = ?,
                 best_track_name = ?, match_score = ?, matched_skills = ?,
-                missing_skills = ?, updated_at = ?
+                missing_skills = ?, verdict = ?, verdict_label = ?,
+                verdict_reason = ?, fresher_meta_json = ?, scam_flags_json = ?,
+                fresher_checklist_json = ?, score_hash = ?, updated_at = ?
             WHERE id = ?
             """,
             (
@@ -173,6 +249,13 @@ def upsert_job(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[int, bool
                 merged_score,
                 merged_matched,
                 merged_missing,
+                verdict_val,
+                verdict_label,
+                verdict_reason,
+                fm_json,
+                scam_json,
+                checklist_json,
+                score_hash,
                 now,
                 job_id,
             ),
@@ -186,9 +269,11 @@ def upsert_job(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[int, bool
             remote_flag, visa_flag, salary, posted_at,
             eligibility_tag, eligibility_reason, seniority_tag, years_required,
             is_eligible, best_track_id, best_track_name, match_score,
-            matched_skills, missing_skills, status, notes, applied_at,
+            matched_skills, missing_skills, verdict, verdict_label,
+            verdict_reason, fresher_meta_json, scam_flags_json,
+            fresher_checklist_json, score_hash, status, notes, applied_at,
             updated_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             job["external_id"],
@@ -212,6 +297,13 @@ def upsert_job(conn: sqlite3.Connection, job: dict[str, Any]) -> tuple[int, bool
             float(job.get("match_score", 0.0)),
             matched_json,
             missing_json,
+            verdict_val,
+            verdict_label,
+            verdict_reason,
+            fm_json,
+            scam_json,
+            checklist_json,
+            score_hash,
             job.get("status", "new"),
             job.get("notes", ""),
             job.get("applied_at", ""),

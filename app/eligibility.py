@@ -75,6 +75,8 @@ MASTERS_REQUIRED_PATTERNS = [
     r"\b(?:m\.?tech|m\.?s\.?|m\.?sc|phd)\s+(?:degree\s+)?(?:is\s+)?(?:required|mandatory)\b",
     r"\bqualification\s*:\s*(?:master'?s|m\.?tech|m\.?s\.?|m\.?sc|phd)\b",
 ]
+_OFF_TARGET_TITLE_RX = [re.compile(p, re.IGNORECASE) for p in OFF_TARGET_TITLE_PATTERNS]
+_MASTERS_REQUIRED_RX = [re.compile(p, re.IGNORECASE) for p in MASTERS_REQUIRED_PATTERNS]
 
 MIXED_FRESHER_EXP_RE = re.compile(
     r"\b(\d{1,2})\+?\s*(?:years?|yrs?)\s+of\s+experience\s*\(\s*freshers?\s+(?:can|may)\s+(?:also\s+)?apply\s*\)",
@@ -106,6 +108,7 @@ CLEARANCE_DEALBREAKER_PATTERNS = [
     r"\bmust\s+be\s+a\s+(?:us|u\.s\.|german|eu|uk|canadian|australian)\s+citizen\b",
     r"\bactive\s+(?:dod|secret|ts|full\s+scope\s+poly)\s+(?:level\s+)?clearance\b",
 ]
+_CLEARANCE_RX = [re.compile(p, re.IGNORECASE) for p in CLEARANCE_DEALBREAKER_PATTERNS]
 
 # Stopword/cue detection for non-English postings (common on global/EU boards like Arbeitnow)
 NON_ENGLISH_CUES: dict[str, list[str]] = {
@@ -582,8 +585,8 @@ def evaluate_eligibility(
 
     # Off-target non-tech role gate (keeps feed clean for CS/IT/QA/Cyber/Data roles)
     title_low = title_str.lower()
-    for pat in OFF_TARGET_TITLE_PATTERNS:
-        if re.search(pat, title_low):
+    for rx in _OFF_TARGET_TITLE_RX:
+        if rx.search(title_low):
             evidence.append({"rule": "role", "status": "reject", "sentence": f"Title matched off-target role: '{title_str}'"})
             return {
                 "eligibility_tag": TAG_OFF_TARGET,
@@ -595,10 +598,10 @@ def evaluate_eligibility(
             }
 
     # Hard dealbreaker: security clearance / citizenship / export control
-    for pat in CLEARANCE_DEALBREAKER_PATTERNS:
-        m = re.search(pat, combined_low)
+    for rx in _CLEARANCE_RX:
+        m = rx.search(combined_low)
         if m:
-            sent = find_evidence_sentence(combined_str, pat) or m.group(0)
+            sent = find_evidence_sentence(combined_str, rx.pattern) or m.group(0)
             evidence.append({"rule": "clearance", "status": "reject", "sentence": sent})
             return {
                 "eligibility_tag": TAG_CLEARANCE_LOCKED,
@@ -626,10 +629,10 @@ def evaluate_eligibility(
     user_degree = str(preferences.get("degree") or "").lower()
     has_masters = bool(re.search(r"\b(?:master|m\.?tech|m\.?s\.?|m\.?sc|mba|phd)\b", user_degree))
     if not has_masters:
-        for pat in MASTERS_REQUIRED_PATTERNS:
-            m = re.search(pat, combined_low)
+        for rx in _MASTERS_REQUIRED_RX:
+            m = rx.search(combined_low)
             if m:
-                sent = find_evidence_sentence(combined_str, pat) or m.group(0)
+                sent = find_evidence_sentence(combined_str, rx.pattern) or m.group(0)
                 evidence.append({"rule": "degree", "status": "reject", "sentence": sent})
                 return {
                     "eligibility_tag": TAG_DEGREE_LOCKED,

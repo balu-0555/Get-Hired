@@ -1211,6 +1211,99 @@ def test_six_refinements_verdicts_location_rescore_clean_expand_timing(tmp_path:
         assert client.get("/api/rescore/status").json()["running"] is False
 
 
+def test_perf_persisted_verdicts_counts_location_and_city_dedup(tmp_path: Path, monkeypatch):
+    import time
+    from app.db import extract_city_key, get_conn, upsert_job
+
+    # 4. City key normalization & dedup by company + title + city
+    assert extract_city_key("Bangalore, KA, India") == "bengaluru"
+    assert extract_city_key("Hyderabad, TS, India") == "hyderabad"
+
+    db_file = tmp_path / "perf.db"
+    monkeypatch.setattr(config, "DB_PATH", db_file)
+    monkeypatch.setattr("app.db.DB_PATH", db_file)
+    init_db(db_file)
+    prof = _fixture_profile()
+    prof_hash = main._profile_score_hash(prof)
+
+    with get_conn(db_file) as conn:
+        j_hyd, new1 = upsert_job(conn, main._enrich_job_record({
+            "external_id": "p_hyd", "source": "indeed", "title": "QA Intern",
+            "company": "Acme", "location": "Hyderabad, India", "description": "Playwright fresher",
+        }, prof, prof_hash))
+        j_blr, new2 = upsert_job(conn, main._enrich_job_record({
+            "external_id": "p_blr", "source": "indeed", "title": "QA Intern",
+            "company": "Acme", "location": "Bengaluru, India", "description": "Playwright fresher",
+        }, prof, prof_hash))
+        # Same company + title + city (Bangalore == Bengaluru) MUST deduplicate
+        j_dup, new3 = upsert_job(conn, main._enrich_job_record({
+            "external_id": "p_bangalore_dup", "source": "glassdoor", "title": "QA Intern",
+            "company": "Acme", "location": "Bangalore, India", "description": "Playwright fresher",
+        }, prof, prof_hash))
+        assert new1 is True and new2 is True and j_hyd != j_blr
+        assert new3 is False and j_dup == j_blr
+
+        # Verify persisted columns are populated in SQLite
+        row = conn.execute("SELECT verdict, fresher_meta_json, scam_flags_json, fresher_checklist_json, score_hash FROM jobs WHERE id = ?", (j_hyd,)).fetchone()
+        assert row["verdict"] in ("apply", "check", "blocked")
+        assert row["score_hash"]
+
+    # 2. Re-score skips unchanged jobs
+    main._rescore_all_jobs(prof, force=False)
+    assert main._rescore_state["skipped"] == 2
+
+    # 3. Tab counts (Apply/Check/Blocked) respect the location filter
+    with TestClient(main.app) as client:
+        all_vc = client.get("/api/stats").json()["verdict_counts"]
+        hyd_jobs = client.get("/api/jobs?locations=Hyderabad").json()
+        hyd_stats = client.get("/api/stats?locations=Hyderabad").json()
+        assert sum(all_vc.values()) == 2
+        assert sum(hyd_jobs["verdict_counts"].values()) == 1
+        assert hyd_stats["verdict_counts"] == hyd_jobs["verdict_counts"]
+
+    # 1. Benchmark 1,000 persisted jobs: /api/jobs and /api/stats MUST be under 300ms
+    with get_conn(db_file) as conn:
+        base_rows = [
+            (
+                f"bench_{i}", "bench", f"Software Engineer {i}", "BenchCo",
+                "Hyderabad, India" if i % 2 == 0 else "Bengaluru, India",
+                "", "Python FastAPI SQL", 0, 0, "", "2026-12-20",
+                "india_location", "India", "fresher", 0, 1, "backend", "Backend",
+                75.0, "[]", "[]", "apply" if i % 3 == 0 else "check",
+                "Apply" if i % 3 == 0 else "Check", "ok", "{}", "[]", "[]",
+                "h", "new", "", "", "2026-12-20", "2026-12-20",
+            )
+            for i in range(1000)
+        ]
+        conn.executemany(
+            """
+            INSERT INTO jobs (
+                external_id, source, title, company, location, url, description,
+                remote_flag, visa_flag, salary, posted_at,
+                eligibility_tag, eligibility_reason, seniority_tag, years_required,
+                is_eligible, best_track_id, best_track_name, match_score,
+                matched_skills, missing_skills, verdict, verdict_label,
+                verdict_reason, fresher_meta_json, scam_flags_json,
+                fresher_checklist_json, score_hash, status, notes, applied_at,
+                updated_at, created_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            base_rows,
+        )
+
+    with TestClient(main.app) as client:
+        t0 = time.perf_counter()
+        rj = client.get("/api/jobs?limit=1000")
+        ms_jobs = (time.perf_counter() - t0) * 1000.0
+        t0 = time.perf_counter()
+        rs = client.get("/api/stats")
+        ms_stats = (time.perf_counter() - t0) * 1000.0
+        assert rj.status_code == 200 and len(rj.json()["jobs"]) == 1000
+        assert rs.status_code == 200 and rs.json()["total_jobs"] == 1002
+        assert ms_jobs < 300.0, f"/api/jobs too slow for 1000 jobs: {ms_jobs:.2f}ms"
+        assert ms_stats < 300.0, f"/api/stats too slow for 1000 jobs: {ms_stats:.2f}ms"
+
+
 def test_api_end_to_end(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "test.db"
     exports_dir = tmp_path / "exports"

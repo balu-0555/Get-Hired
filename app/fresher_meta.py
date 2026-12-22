@@ -24,13 +24,16 @@ ACADEMIC_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
-BRANCH_PATTERNS: dict[str, str] = {
+BRANCH_PATTERNS_RAW: dict[str, str] = {
     "CSE": r"\b(?:cse|computer\s+science)\b",
     "IT": r"\binformation\s+technology\b|\bcse\s*/\s*it\b|\bit\s*/\s*cse\b",
     "AI & DS": r"\b(?:ai\s*&\s*ds|ai/?ml|artificial\s+intelligence|data\s+science)\b",
     "ECE": r"\b(?:ece|electronics\s+and\s+communication)\b",
     "EEE": r"\b(?:eee|electrical\s+and\s+electronics)\b",
     "MCA/BCA": r"\b(?:mca|bca)\b",
+}
+BRANCH_PATTERNS: dict[str, re.Pattern[str]] = {
+    label: re.compile(pat, re.IGNORECASE) for label, pat in BRANCH_PATTERNS_RAW.items()
 }
 
 BOND_RE = re.compile(
@@ -48,14 +51,14 @@ FEE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-SCAM_RULES: list[tuple[str, str]] = [
-    ("Registration fee", r"\b(?:registration|enrollment|onboarding|application|processing|verification|laptop|uniform|kit)\s+fees?\b(?!\s+processing\s+module)"),
-    ("Security deposit", r"\b(?:security|refundable|laptop)\s+deposit\b"),
-    ("Pay for training", r"\b(?:pay|paid|charge)\s+(?:for\s+)?(?:the\s+)?(?:training|internship|course|certificate)\b|\btraining\s+cum\s+placement\s+fee\b|\bpay\b.{0,30}\btraining\s+charges?\b|\btraining\s+charges?\b"),
-    ("Upfront payment", r"\b(?:upfront\s+payment|pay\s+before\s+joining|fee\s+applicable|pay\s+(?:a\s+)?fee\s+of\b.{0,40}|must\s+pay.{0,35}(?:before\s+joining|to\s+join|rs\.?|inr|₹))\b"),
-    ("WhatsApp/Telegram-only", r"\b(?:whatsapp|telegram)\s+(?:only|number\s+only|to\s+apply|me\s+at)\b|\b(?:contact|dm|message|ping|share\s+resume|apply)\s+(?:us\s+|me\s+)?(?:on|via|at)\s+(?:whatsapp|telegram)\b"),
-    ("Free-mail contact", r"\b[a-z0-9._%+\-]+@(?:gmail|yahoo|hotmail|outlook|rediffmail|live|ymail)\.com\b"),
-    ("Missing company site", r"\b(?:no\s+official\s+website|website\s+(?:is\s+)?under\s+construction|do(?:es)?\s+not\s+have\s+a\s+website|no\s+company\s+website)\b"),
+SCAM_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("Registration fee", re.compile(r"\b(?:registration|enrollment|onboarding|application|processing|verification|laptop|uniform|kit)\s+fees?\b(?!\s+processing\s+module)", re.IGNORECASE)),
+    ("Security deposit", re.compile(r"\b(?:security|refundable|laptop)\s+deposit\b", re.IGNORECASE)),
+    ("Pay for training", re.compile(r"\b(?:pay|paid|charge)\s+(?:for\s+)?(?:the\s+)?(?:training|internship|course|certificate)\b|\btraining\s+cum\s+placement\s+fee\b|\bpay\b.{0,30}\btraining\s+charges?\b|\btraining\s+charges?\b", re.IGNORECASE)),
+    ("Upfront payment", re.compile(r"\b(?:upfront\s+payment|pay\s+before\s+joining|fee\s+applicable|pay\s+(?:a\s+)?fee\s+of\b.{0,40}|must\s+pay.{0,35}(?:before\s+joining|to\s+join|rs\.?|inr|₹))\b", re.IGNORECASE)),
+    ("WhatsApp/Telegram-only", re.compile(r"\b(?:whatsapp|telegram)\s+(?:only|number\s+only|to\s+apply|me\s+at)\b|\b(?:contact|dm|message|ping|share\s+resume|apply)\s+(?:us\s+|me\s+)?(?:on|via|at)\s+(?:whatsapp|telegram)\b", re.IGNORECASE)),
+    ("Free-mail contact", re.compile(r"\b[a-z0-9._%+\-]+@(?:gmail|yahoo|hotmail|outlook|rediffmail|live|ymail)\.com\b", re.IGNORECASE)),
+    ("Missing company site", re.compile(r"\b(?:no\s+official\s+website|website\s+(?:is\s+)?under\s+construction|do(?:es)?\s+not\s+have\s+a\s+website|no\s+company\s+website)\b", re.IGNORECASE)),
 ]
 
 # Unrealistic pay patterns for fresher/intern/entry-level roles
@@ -273,13 +276,19 @@ def build_fresher_checklist(
     return rows
 
 
+_NO_ACTIVE_BACKLOGS_RE = re.compile(r"\bno\s+active\s+backlogs?\b", re.IGNORECASE)
+_NO_BACKLOGS_RE = re.compile(r"\bno\s+(?:standing\s+|history\s+of\s+)?backlogs?\b|\bzero\s+backlogs?\b", re.IGNORECASE)
+_NO_BOND_RE = re.compile(r"\bno\s+(?:service\s+)?(?:bond|agreement)\b", re.IGNORECASE)
+
+
 def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
     text = f"{title or ''}\n{description or ''}"
     low = text.lower()
+    chunks = _SENT_SPLIT_RE.split(text)
 
     # Passout / batch years (only keep years appearing near batch/graduation context)
     years: list[str] = []
-    for chunk in re.split(r"[\n\r.!?;]+", text):
+    for chunk in chunks:
         if PASSOUT_CONTEXT_RE.search(chunk):
             for y in PASSOUT_RE.findall(chunk):
                 if y not in years:
@@ -292,7 +301,7 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
         val = cm.group(1) or cm.group(2)
         cgpa_cutoff = f"CGPA ≥ {val}"
     else:
-        for chunk in re.split(r"[\n\r.!?;]+", text):
+        for chunk in chunks:
             cl = chunk.lower()
             if any(bad in cl for bad in ("uptime", "sla", "availability", "accuracy")):
                 continue
@@ -303,14 +312,14 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
                 cgpa_cutoff = f"{pm.group(1)}%+"
                 break
 
-    # Branches
-    branches = [label for label, pat in BRANCH_PATTERNS.items() if re.search(pat, low)]
+    # Branches (precompiled)
+    branches = [label for label, rx in BRANCH_PATTERNS.items() if rx.search(low)]
 
-    # Backlogs
+    # Backlogs (precompiled)
     backlogs = ""
-    if re.search(r"\bno\s+active\s+backlogs?\b", low):
+    if _NO_ACTIVE_BACKLOGS_RE.search(low):
         backlogs = "No active backlogs"
-    elif re.search(r"\bno\s+(?:standing\s+|history\s+of\s+)?backlogs?\b|\bzero\s+backlogs?\b", low):
+    elif _NO_BACKLOGS_RE.search(low):
         backlogs = "No backlogs"
 
     # Service bond / agreement
@@ -318,12 +327,12 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
     bm = BOND_RE.search(text)
     if bm:
         snippet = _clean_text(bm.group(1))
-        if not re.search(r"\bno\s+(?:service\s+)?(?:bond|agreement)\b", snippet, re.IGNORECASE):
+        if not _NO_BOND_RE.search(snippet):
             service_bond = snippet[:100]
 
     # Stipend / CTC (skip lines discussing registration/upfront fees so a scam fee is never shown as pay!)
     compensation = ""
-    for chunk in _SENT_SPLIT_RE.split(text):
+    for chunk in chunks:
         if FEE_LINE_RE.search(chunk):
             continue
         for pat in COMP_PATTERNS:
@@ -336,12 +345,12 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
         if compensation:
             break
 
-    # Likely scam flags (skip negated phrases like "We do not ask for any security deposit" and product modules)
+    # Likely scam flags (precompiled, skip negated phrases & product modules)
     scam_flags: list[dict[str, str]] = []
     seen_flags: set[str] = set()
-    for label, pat in SCAM_RULES:
-        for chunk in _SENT_SPLIT_RE.split(text):
-            m = re.search(pat, chunk, re.IGNORECASE)
+    for label, rx in SCAM_RULES:
+        for chunk in chunks:
+            m = rx.search(chunk)
             if not m:
                 continue
             prefix = chunk[max(0, m.start() - 45) : m.start()].lower()
@@ -357,7 +366,7 @@ def extract_fresher_meta(title: str, description: str) -> dict[str, Any]:
 
     # Unrealistic pay check (with matching sentence)
     if FRESHER_ROLE_CUE_RE.search(text):
-        for chunk in _SENT_SPLIT_RE.split(text):
+        for chunk in chunks:
             if FEE_LINE_RE.search(chunk):
                 continue
             c_clean = _clean_text(chunk)

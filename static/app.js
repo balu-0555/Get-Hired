@@ -418,13 +418,13 @@ async function pollRescoreStatus() {
     if (barEl) barEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `${pct}%`;
     if (st.running) {
-      if (textEl) textEl.textContent = `Re-scoring ${st.done} / ${st.total || "?"} jobs in background...`;
+      if (textEl) textEl.textContent = `Re-scoring ${st.done} / ${st.total || "?"} jobs (${st.skipped || 0} unchanged skipped)...`;
       rescorePollTimer = setTimeout(pollRescoreStatus, 400);
     } else if (st.error) {
       if (textEl) textEl.textContent = `Re-score failed: ${st.error}`;
     } else {
-      if (textEl) textEl.textContent = `Re-scored ${st.done} jobs in ${st.elapsed_ms || 0} ms`;
-      if (status) status.textContent = `Saved! Re-scored ${st.done} jobs (${st.elapsed_ms || 0} ms).`;
+      if (textEl) textEl.textContent = `Re-scored ${st.done} jobs (${st.skipped || 0} skipped) in ${st.elapsed_ms || 0} ms`;
+      if (status) status.textContent = `Saved! Re-scored ${st.done} jobs (${st.skipped || 0} skipped, ${st.elapsed_ms || 0} ms).`;
       await loadStats();
       await loadJobs();
     }
@@ -697,6 +697,7 @@ async function loadJobs() {
   const hideStale = !!document.getElementById("hide-stale-30d")?.checked;
   const params = new URLSearchParams({ limit: "300", sort: sortVal });
   if (hideStale) params.set("hide_older_than_days", "30");
+  if (state.whereFilters.length) params.set("locations", state.whereFilters.join(","));
   const q = document.getElementById("filter-q").value.trim();
   if (q) params.set("q", q);
   const data = await api(`/api/jobs?${params.toString()}`);
@@ -725,9 +726,6 @@ async function loadJobs() {
   document.getElementById("nav-elig-count").textContent = vc.apply || 0;
 
   let filtered = data.jobs.filter((j) => verdictOf(j).key === state.verdictFilter);
-  if (state.whereFilters.length) {
-    filtered = filtered.filter(matchesWhereFilter);
-  }
   state.jobs = filtered;
 
   const listEl = document.getElementById("jobs-list");

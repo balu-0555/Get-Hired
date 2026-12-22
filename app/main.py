@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -133,15 +134,105 @@ class TailorRequest(BaseModel):
     overrides: dict[str, Any] | None = None
 
 
-def _enrich_and_save_jobs(raw_jobs: list[dict[str, Any]], profile: dict[str, Any]) -> dict[str, int]:
+_LOCATION_ALIASES: dict[str, list[str]] = {
+    "hyderabad": ["hyderabad", "ts, india", "telangana"],
+    "bengaluru": ["bengaluru", "bangalore", "ka, india", "karnataka"],
+    "chennai": ["chennai", "tn, india", "tamil nadu"],
+    "pune": ["pune", "mh, india"],
+    "mumbai": ["mumbai", "navi mumbai", "thane", "mh, india"],
+    "noida": ["noida", "up, india"],
+    "gurugram": ["gurugram", "gurgaon", "hr, india", "haryana"],
+    "delhi": ["delhi", "new delhi", "dl, india", "ncr"],
+    "kolkata": ["kolkata", "wb, india", "west bengal"],
+    "telangana": ["telangana", "ts, india", "hyderabad"],
+    "karnataka": ["karnataka", "ka, india", "bengaluru", "bangalore", "mysuru"],
+    "maharashtra": ["maharashtra", "mh, india", "pune", "mumbai", "nagpur"],
+    "tamil nadu": ["tamil nadu", "tn, india", "chennai", "coimbatore"],
+    "andhra pradesh": ["andhra pradesh", "ap, india", "visakhapatnam", "vizag"],
+    "kerala": ["kerala", "kl, india", "kochi", "trivandrum", "thiruvananthapuram"],
+    "gujarat": ["gujarat", "gj, india", "ahmedabad", "surat"],
+    "india": ["india"],
+}
+
+
+def _build_location_sql(locations_csv: str) -> tuple[str, list[Any]]:
+    items = [x.strip().lower() for x in (locations_csv or "").split(",") if x.strip()]
+    if not items:
+        return "", []
+    or_parts: list[str] = []
+    params: list[Any] = []
+    for item in items:
+        if item == "remote":
+            or_parts.append("(remote_flag = 1 OR LOWER(location) LIKE ? OR LOWER(eligibility_tag) LIKE ?)")
+            params.extend(["%remote%", "%worldwide%"])
+        else:
+            terms = _LOCATION_ALIASES.get(item, [item])
+            for t in terms:
+                or_parts.append("LOWER(location) LIKE ?")
+                params.append(f"%{t}%")
+    return f"({' OR '.join(or_parts)})", params
+
+
+def _profile_score_hash(profile: dict[str, Any]) -> str:
+    payload = {
+        "preferences": profile.get("preferences") or {},
+        "skills": profile.get("skills") or {},
+        "core_skills": profile.get("core_skills") or [],
+        "role_tracks": profile.get("role_tracks") or [],
+        "education": profile.get("education") or [],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def _job_score_hash(job: dict[str, Any], prof_hash: str) -> str:
+    raw = "|".join([
+        prof_hash,
+        str(job.get("title") or ""),
+        str(job.get("company") or ""),
+        str(job.get("location") or ""),
+        str(int(bool(job.get("remote_flag")))),
+        str(int(bool(job.get("visa_flag")))),
+        str(job.get("salary") or ""),
+        str(job.get("description") or ""),
+    ])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _enrich_job_record(raw: dict[str, Any], profile: dict[str, Any], prof_hash: str) -> dict[str, Any]:
+    """Compute eligibility, match, fresher_meta, scam flags, checklist, and verdict ONCE."""
     prefs = profile.get("preferences") or {}
+    elig = evaluate_eligibility(raw, prefs)
+    match = match_job_to_profile(raw, profile)
+    fm = extract_fresher_meta(str(raw.get("title") or ""), str(raw.get("description") or ""))
+    checklist = build_fresher_checklist(
+        title=str(raw.get("title") or ""),
+        description=str(raw.get("description") or ""),
+        salary=str(raw.get("salary") or ""),
+        profile=profile,
+        fm=fm,
+    )
+    scam_flags = fm.get("scam_flags") or []
+    candidate = {**raw, **elig, **match}
+    v = compute_verdict(candidate, scam_flags)
+    return {
+        **candidate,
+        "fresher_meta": fm,
+        "scam_flags": scam_flags,
+        "fresher_checklist": checklist,
+        "verdict": v["verdict"],
+        "verdict_label": v["verdict_label"],
+        "verdict_reason": v["verdict_reason"],
+        "score_hash": _job_score_hash(raw, prof_hash),
+    }
+
+
+def _enrich_and_save_jobs(raw_jobs: list[dict[str, Any]], profile: dict[str, Any]) -> dict[str, int]:
+    prof_hash = _profile_score_hash(profile)
     inserted = 0
     updated = 0
     with get_conn() as conn:
         for raw in raw_jobs:
-            elig = evaluate_eligibility(raw, prefs)
-            match = match_job_to_profile(raw, profile)
-            merged = {**raw, **elig, **match}
+            merged = _enrich_job_record(raw, profile, prof_hash)
             _job_id, is_new = upsert_job(conn, merged)
             if is_new:
                 inserted += 1
@@ -157,6 +248,7 @@ _rescore_lock = threading.Lock()
 _rescore_state: dict[str, Any] = {
     "running": False,
     "done": 0,
+    "skipped": 0,
     "total": 0,
     "percent": 100,
     "elapsed_ms": 0.0,
@@ -165,9 +257,9 @@ _rescore_state: dict[str, Any] = {
 }
 
 
-def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None) -> int:
+def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None, force: bool = False) -> int:
     t0 = time.perf_counter()
-    prefs = profile.get("preferences") or {}
+    prof_hash = _profile_score_hash(profile)
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         total = len(rows)
@@ -175,23 +267,29 @@ def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None) -> int
             _rescore_state.update({
                 "running": True,
                 "done": 0,
+                "skipped": 0,
                 "total": total,
                 "percent": 0 if total else 100,
                 "error": "",
             })
         count = 0
+        skipped = 0
         for row in rows:
             if run_id is not None and _rescore_state.get("run_id") != run_id:
                 break
             job = row_to_job(row)
-            elig = evaluate_eligibility(job, prefs)
-            match = match_job_to_profile(job, profile)
-            merged = {**job, **elig, **match}
-            upsert_job(conn, merged)
-            count += 1
-            if count % 10 == 0 or count == total:
+            new_hash = _job_score_hash(job, prof_hash)
+            if not force and job.get("verdict") and job.get("score_hash") == new_hash:
+                skipped += 1
+                count += 1
+            else:
+                merged = _enrich_job_record(job, profile, prof_hash)
+                upsert_job(conn, merged)
+                count += 1
+            if count % 20 == 0 or count == total:
                 with _rescore_lock:
                     _rescore_state["done"] = count
+                    _rescore_state["skipped"] = skipped
                     _rescore_state["percent"] = int(round((count / total) * 100)) if total else 100
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     with _rescore_lock:
@@ -199,11 +297,12 @@ def _rescore_all_jobs(profile: dict[str, Any], run_id: int | None = None) -> int
             _rescore_state.update({
                 "running": False,
                 "done": count,
+                "skipped": skipped,
                 "total": total,
                 "percent": 100,
                 "elapsed_ms": elapsed_ms,
             })
-    timing_log.info("rescore_all_jobs count=%d elapsed_ms=%.2f", count, elapsed_ms)
+    timing_log.info("rescore_all_jobs total=%d skipped=%d elapsed_ms=%.2f force=%s", count, skipped, elapsed_ms, force)
     return count
 
 
@@ -239,33 +338,45 @@ async def health() -> dict[str, Any]:
 
 
 @app.get("/api/stats")
-def get_stats(response: Response) -> dict[str, Any]:
+def get_stats(response: Response, locations: str = Query(default="")) -> dict[str, Any]:
+    """Use pure SQL COUNT / GROUP BY queries against persisted columns (sub-10ms even on 10k jobs)."""
     t0 = time.perf_counter()
+    loc_sql, loc_params = _build_location_sql(locations)
+    where_sql = f"WHERE {loc_sql}" if loc_sql else ""
+    elig_where = f"WHERE is_eligible = 1 AND {loc_sql}" if loc_sql else "WHERE is_eligible = 1"
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM jobs").fetchall()
+        total_jobs = int(conn.execute(f"SELECT COUNT(*) FROM jobs {where_sql}", loc_params).fetchone()[0])
+        verdict_rows = conn.execute(
+            f"SELECT COALESCE(NULLIF(verdict, ''), 'check') AS v, COUNT(*) AS cnt FROM jobs {where_sql} GROUP BY v",
+            loc_params,
+        ).fetchall()
         status_rows = conn.execute(
-            "SELECT status, COUNT(*) as cnt FROM jobs GROUP BY status"
+            f"SELECT status, COUNT(*) as cnt FROM jobs {where_sql} GROUP BY status",
+            loc_params,
         ).fetchall()
         elig_rows = conn.execute(
-            "SELECT eligibility_tag, COUNT(*) as cnt FROM jobs GROUP BY eligibility_tag"
+            f"SELECT eligibility_tag, COUNT(*) as cnt FROM jobs {where_sql} GROUP BY eligibility_tag",
+            loc_params,
         ).fetchall()
         track_rows = conn.execute(
-            "SELECT best_track_name, COUNT(*) as cnt FROM jobs WHERE is_eligible = 1 GROUP BY best_track_name"
+            f"SELECT best_track_name, COUNT(*) as cnt FROM jobs {elig_where} GROUP BY best_track_name",
+            loc_params,
         ).fetchall()
 
     verdict_counts = {"apply": 0, "check": 0, "blocked": 0}
-    for r in rows:
-        jd = row_to_job(r)
-        fm = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
-        v = compute_verdict(jd, fm.get("scam_flags"))
-        verdict_counts[v["verdict"]] = verdict_counts.get(v["verdict"], 0) + 1
+    for r in verdict_rows:
+        vk = str(r["v"] or "check").lower()
+        if vk in verdict_counts:
+            verdict_counts[vk] += int(r["cnt"])
+        else:
+            verdict_counts["check"] += int(r["cnt"])
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     response.headers["X-Timing-Ms"] = str(elapsed_ms)
-    timing_log.info("GET /api/stats rows=%d elapsed_ms=%.2f", len(rows), elapsed_ms)
+    timing_log.info("GET /api/stats total=%d elapsed_ms=%.2f", total_jobs, elapsed_ms)
 
     return {
-        "total_jobs": len(rows),
+        "total_jobs": total_jobs,
         "eligible_jobs": verdict_counts["apply"],
         "verdict_counts": verdict_counts,
         "by_status": {r["status"]: r["cnt"] for r in status_rows},
@@ -424,9 +535,8 @@ def api_add_manual_job(req: ManualJobRequest) -> dict[str, Any]:
         visa_flag=req.visa_flag,
         salary=req.salary,
     )
-    elig = evaluate_eligibility(raw, profile.get("preferences") or {})
-    match = match_job_to_profile(raw, profile)
-    merged = {**raw, **elig, **match, "status": "new"}
+    prof_hash = _profile_score_hash(profile)
+    merged = {**_enrich_job_record(raw, profile, prof_hash), "status": "new"}
     with get_conn() as conn:
         job_id, _ = upsert_job(conn, merged)
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -476,11 +586,13 @@ def api_list_jobs(
     seniority_tag: str = Query(default=""),
     track_id: str = Query(default=""),
     status: str = Query(default=""),
+    locations: str = Query(default=""),
     q: str = Query(default=""),
     sort: str = Query(default="match_score"),
     hide_older_than_days: int | None = Query(default=None, ge=1, le=365),
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=1000),
 ) -> dict[str, Any]:
+    """Read precomputed verdicts, fresher_meta, and scam_flags straight from SQLite (zero regex per request)."""
     t0 = time.perf_counter()
     clauses: list[str] = []
     params: list[Any] = []
@@ -499,6 +611,10 @@ def api_list_jobs(
     if status:
         clauses.append("status = ?")
         params.append(status)
+    loc_sql, loc_params = _build_location_sql(locations)
+    if loc_sql:
+        clauses.append(loc_sql)
+        params.extend(loc_params)
     if q.strip():
         like = f"%{q.strip()}%"
         clauses.append("(title LIKE ? OR company LIKE ? OR location LIKE ? OR description LIKE ?)")
@@ -514,12 +630,19 @@ def api_list_jobs(
 
     with get_conn() as conn:
         rows = conn.execute(
-            f"SELECT * FROM jobs {where_sql} ORDER BY {order_sql} LIMIT ?",
+            f"""
+            SELECT id, external_id, source, title, company, location, url,
+                   remote_flag, visa_flag, salary, posted_at,
+                   eligibility_tag, eligibility_reason, seniority_tag, years_required,
+                   is_eligible, best_track_id, best_track_name, match_score,
+                   matched_skills, missing_skills, verdict, verdict_label,
+                   verdict_reason, fresher_meta_json, scam_flags_json,
+                   status, notes, applied_at, updated_at, created_at
+            FROM jobs {where_sql} ORDER BY {order_sql} LIMIT ?
+            """,
             [*params, limit],
         ).fetchall()
 
-    # Use persisted DB verdicts/metadata for fast list rendering (<0.2s even with 400+ rows!).
-    # Full sentence-level evidence is computed on demand in GET /api/jobs/{job_id}.
     now_utc = datetime.now(timezone.utc)
     enriched_jobs: list[dict[str, Any]] = []
     verdict_counts = {"apply": 0, "check": 0, "blocked": 0}
@@ -530,17 +653,16 @@ def api_list_jobs(
         if hide_older_than_days is not None and age["age_days"] > hide_older_than_days:
             hidden_stale += 1
             continue
-        fm = extract_fresher_meta(jd.get("title", ""), jd.get("description", ""))
-        v = compute_verdict(jd, fm.get("scam_flags"))
-        jd["fresher_meta"] = fm
+        if not jd.get("verdict"):
+            v = compute_verdict(jd, jd.get("scam_flags") or [])
+            jd["verdict"] = v["verdict"]
+            jd["verdict_label"] = v["verdict_label"]
+            jd["verdict_reason"] = v["verdict_reason"]
         jd["evidence"] = []
         jd["age_days"] = age["age_days"]
         jd["age_label"] = age["age_label"]
         jd["is_stale"] = age["is_stale"]
-        jd["verdict"] = v["verdict"]
-        jd["verdict_label"] = v["verdict_label"]
-        jd["verdict_reason"] = v["verdict_reason"]
-        verdict_counts[v["verdict"]] = verdict_counts.get(v["verdict"], 0) + 1
+        verdict_counts[jd["verdict"]] = verdict_counts.get(jd["verdict"], 0) + 1
         enriched_jobs.append(jd)
 
     if sort == "newest":
@@ -578,15 +700,24 @@ def api_get_job(job_id: int) -> dict[str, Any]:
         "nice_matched": [s for s in split_reqs["nice_to_have"] if s.lower() in user_skills_low],
         "nice_missing": [s for s in split_reqs["nice_to_have"] if s.lower() not in user_skills_low],
     }
-    fm = extract_fresher_meta(job_dict.get("title", ""), job_dict.get("description", ""))
-    checklist = build_fresher_checklist(
-        title=job_dict.get("title", ""),
-        description=job_dict.get("description", ""),
-        salary=job_dict.get("salary", ""),
-        profile=profile,
-        fm=fm,
-    )
-    v = compute_verdict(job_dict, fm.get("scam_flags"))
+    fm = job_dict.get("fresher_meta") or {}
+    checklist = job_dict.get("fresher_checklist") or []
+    if not fm or not job_dict.get("verdict"):
+        fm = extract_fresher_meta(job_dict.get("title", ""), job_dict.get("description", ""))
+        checklist = build_fresher_checklist(
+            title=job_dict.get("title", ""),
+            description=job_dict.get("description", ""),
+            salary=job_dict.get("salary", ""),
+            profile=profile,
+            fm=fm,
+        )
+        v = compute_verdict(job_dict, fm.get("scam_flags"))
+    else:
+        v = {
+            "verdict": job_dict["verdict"],
+            "verdict_label": job_dict.get("verdict_label") or job_dict["verdict"].title(),
+            "verdict_reason": job_dict.get("verdict_reason") or "",
+        }
     return {
         "job": {**job_dict, **v},
         "tailored_outputs": [dict(t) for t in tailored],
